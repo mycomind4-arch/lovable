@@ -82,6 +82,8 @@ and promote bounded findings into the local BM25 knowledge base.
 - `discovery_board` retrieves the complete mission history.
 - `discovery_promote_finding` preserves findings together with evidence and limitations.
 - `discovery_update_mission` pauses, resumes, completes or archives a mission.
+- `discovery_convene_review` runs three independent read-only reviewers: advocate, skeptic and experiment designer.
+- `discovery_list_reviews` retrieves the saved peer-review reports.
 
 The lab records work; it does not pretend that a proposed experiment has been
 run. Keep claims, observations and interpretations distinct. External spending,
