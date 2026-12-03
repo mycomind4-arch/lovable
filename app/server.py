@@ -9,11 +9,12 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import agent, db, tools
+from . import agent, db, routes_extra, telegram, tools
 from . import scheduler as sched
 from .config import ROOT, cfg
 
 app = FastAPI(title=f"{cfg.agent_name} (local)", docs_url="/api/docs")
+app.include_router(routes_extra.router)
 db.init_db()
 
 STATIC = ROOT / "static"
@@ -26,6 +27,7 @@ def sse(event: str, data: dict) -> str:
 @app.on_event("startup")
 def _startup() -> None:
     sched.start()
+    telegram.start()
 
 
 @app.get("/api/health")
@@ -41,6 +43,8 @@ def health() -> dict:
         "workspace": str(cfg.workspace),
         "shell_enabled": cfg.shell_enabled,
         "scheduler_running": sched.scheduler.running,
+        "telegram": bool(cfg.telegram_token),
+        "require_approval": sorted(cfg.require_approval),
     }
 
 

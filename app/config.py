@@ -60,6 +60,18 @@ class Config:
         self.owner_name = os.getenv("OWNER_NAME", "")
         self.persona = os.getenv("PERSONA", "").strip()
 
+        # Tools a human must approve before they run (comma separated, empty disables).
+        self.require_approval = {
+            name.strip()
+            for name in os.getenv("REQUIRE_APPROVAL", "run_shell,entity_delete").split(",")
+            if name.strip()
+        }
+        self.approval_timeout = int(os.getenv("APPROVAL_TIMEOUT", "300"))
+
+        # Telegram channel (Bot API long polling; no public URL needed).
+        self.telegram_token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+        self.telegram_api_base = os.getenv("TELEGRAM_API_BASE", "https://api.telegram.org").rstrip("/")
+
         self.workspace = Path(os.getenv("WORKSPACE", str(ROOT / "workspace"))).resolve()
         self.data_dir = Path(os.getenv("DATA_DIR", str(ROOT / "data"))).resolve()
         self.db_path = self.data_dir / "agent.db"

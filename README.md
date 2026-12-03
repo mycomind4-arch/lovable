@@ -8,6 +8,9 @@ workflows, all on your machine, in one Python package.
 - **Streaming** answers and a live tool trace in the browser
 - **Persistent** conversations, memory and records in SQLite
 - **Scheduled work**: cron workflows wake the same agent with no one watching
+- **Telegram channel**: message it from your phone over long polling, no public URL or tunnel
+- **Approval gates**: risky tools wait for your OK, and unattended runs refuse them
+- **Inbound hooks**: `POST /api/hooks/<slug>` lets another system wake the agent
 - **Any provider**: OpenAI, OpenRouter, Groq, vLLM, LM Studio or Ollama, anything OpenAI-compatible
 - **Runs with no key at all** in mock mode, so you can test the whole loop offline
 
@@ -103,6 +106,10 @@ app/
   scheduler.py  APScheduler cron jobs that run the agent
   server.py     FastAPI routes and the SSE chat stream
   skills/*.md   skills, loaded on demand with use_skill
+  approvals.py  human-in-the-loop gate for risky tools
+  telegram.py   Telegram channel (Bot API long polling)
+  hooks.py      inbound webhooks that start a run
+  routes_extra.py  routes for approvals and hooks
 static/index.html   the whole UI, one file, no build step
 tests/            smoke test + provider test
 workspace/        where the agent reads and writes (gitignored)
@@ -148,12 +155,54 @@ prompt small while giving the agent procedures.
 ## Tests
 
 ```bash
-python tests/smoke.py        # 25 checks: loop, tools, history, memory, workflows, UI
+python tests/smoke.py         # 35 checks: loop, tools, history, memory, workflows, approvals, hooks, UI
 python tests/provider_test.py # real provider path, incl. streamed tool-call deltas
+python tests/telegram_test.py # Telegram channel against a fake Bot API
 ```
 
 Both run against throwaway databases and never touch your conversations. `provider_test.py` stands
 up a fake OpenAI-compatible server, so it needs no key.
+
+## Ways it wakes
+
+| Trigger | How | Human needed |
+| --- | --- | --- |
+| Chat | web UI over SSE | yes |
+| Telegram | Bot API long polling | yes, from the chat |
+| Cron | APScheduler, `create_workflow` | no |
+| Inbound hook | `POST /api/hooks/<slug>` | no |
+| Sub-agent | `delegate` inside a turn | no |
+
+## Telegram
+
+1. Message @BotFather, send `/newbot`, copy the token.
+2. Put it in `.env` as `TELEGRAM_BOT_TOKEN` and restart.
+3. Message the bot. Each chat gets its own conversation; `/start` explains what it can do.
+
+Long polling means no public URL, no tunnel and no webhook registration. Each message is handled
+on a worker thread, so the poller keeps receiving while the agent works and you can approve a tool
+from the same chat with `/approve <id>` or `/deny <id>`.
+
+## Approvals
+
+`REQUIRE_APPROVAL` lists the tools that need a human's permission (default `run_shell` and
+`entity_delete`). The agent blocks, the UI renders an Approve/Deny card, and the decision is
+recorded in the `approvals` table. When nobody is watching, meaning a scheduled run, a webhook or a
+sub-agent, the tool is refused immediately with a message telling the model it needs a human. An
+unattended run can never quietly do something destructive. `APPROVAL_TIMEOUT` defaults to 300s.
+
+## Inbound hooks
+
+```bash
+curl -X POST localhost:8000/api/hooks -H 'Content-Type: application/json' \
+  -d '{"slug":"deploy","prompt_template":"A deploy finished: {{body}}. Summarise the risk.","secret":"s3cret"}'
+
+curl -X POST localhost:8000/api/hooks/deploy -H 'X-Hook-Secret: s3cret' \
+  -H 'Content-Type: application/json' -d '{"status":"failed","service":"api"}'
+```
+
+`{{body}}` is replaced with the JSON payload, a new conversation is created and the agent's reply
+comes back in the response body. Point GitHub, Stripe, your CI or a cron on another machine at it.
 
 ## Security
 

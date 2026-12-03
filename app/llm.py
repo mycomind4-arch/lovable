@@ -110,6 +110,7 @@ _MOCK_ARGS = {
     "search": ("web_search", {"query": "local ai agent frameworks", "max_results": 3}),
     "memory": ("save_memory", {"content": "The mock model ran successfully.", "kind": "fact"}),
     "entity": ("entity_create", {"kind": "Note", "data": {"text": "mock entity"}}),
+    "shell": ("run_shell", {"command": "echo hi from the mock model"}),
     "time": ("current_time", {}),
 }
 

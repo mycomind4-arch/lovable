@@ -66,6 +66,15 @@
   .tool.err { border-left-color: var(--danger); }
   .typing::after { content: "▍"; color: var(--accent); animation: blink 1s steps(1) infinite; }
   @keyframes blink { 50% { opacity: 0; } }
+  .approval { max-width: 780px; margin: 0 auto; width: 100%; border: 1px solid #4a3d1f; background: #221d10;
+              border-radius: var(--radius); padding: 12px 14px; display: grid; gap: 8px; }
+  .approval b { font-size: 13px; color: #f0c674; }
+  .approval code { font: 12px ui-monospace, monospace; color: var(--muted); white-space: pre-wrap; word-break: break-word; }
+  .approval .acts { display: flex; gap: 8px; }
+  .approval button { border: 1px solid var(--line); background: var(--panel-2); border-radius: 7px; padding: 5px 12px; font-size: 12.5px; }
+  .approval button.yes { border-color: var(--accent); color: var(--accent); }
+  .approval button.no { border-color: var(--danger); color: var(--danger); }
+  .approval.done { opacity: .55; }
   /* composer */
   .composer { padding: 12px 26px 20px; }
   .box { max-width: 780px; margin: 0 auto; border: 1px solid var(--line); border-radius: 14px;
@@ -278,6 +287,7 @@ async function send() {
           pending = addTool(data.name, data.args);
         }
         else if (event === "tool_end") { if (pending) { finishTool(pending, data); pending = null; } }
+        else if (event === "approval") { addApproval(data); }
         else if (event === "final") {
           if (!bubble) bubble = addMessage("agent", "");
           bubble.querySelector(".body").classList.remove("typing");
@@ -297,6 +307,28 @@ async function send() {
     const conv = (await api("/api/conversations")).find((c) => c.id === conversationId);
     if (conv) $("chatTitle").textContent = conv.title;
   }
+}
+
+function addApproval(data) {
+  const el = document.createElement("div");
+  el.className = "approval";
+  el.innerHTML = `<b>Permission needed · ${esc(data.tool)}</b>
+    <code>${esc(JSON.stringify(data.args || {}, null, 2).slice(0, 600))}</code>
+    <div class="acts"><button class="yes">Approve</button><button class="no">Deny</button></div>`;
+  const answer = async (approved) => {
+    el.classList.add("done");
+    el.querySelectorAll("button").forEach((b) => (b.disabled = true));
+    try {
+      await api(`/api/approvals/${data.id}`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ approved }),
+      });
+    } catch (err) { el.querySelector("code").textContent = err.message; }
+  };
+  el.querySelector(".yes").onclick = () => answer(true);
+  el.querySelector(".no").onclick = () => answer(false);
+  $("log").appendChild(el);
+  scrollDown();
 }
 
 // ---------------------------------------------------------------- drawer
@@ -366,6 +398,7 @@ $("input").addEventListener("input", (e) => {
   if (health.mock) $("modePill").classList.add("warn");
   renderEmpty();
   await loadConversations();
+  (await api("/api/approvals")).forEach(addApproval);
 })();
 </script>
 </body>

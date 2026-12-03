@@ -3,7 +3,7 @@
 import json
 import time
 
-from . import db, llm, tools
+from . import approvals, db, llm, tools
 from .config import cfg
 
 BASE_PROMPT = """You are {name}, a personal AI agent running on {owner}own machine.
@@ -72,7 +72,8 @@ def history(conversation_id: str) -> list[dict]:
     return messages
 
 
-def _execute(tool_calls: list, depth: int, conversation_id: str | None, emit, messages: list[dict]) -> None:
+def _execute(tool_calls: list, depth: int, conversation_id: str | None, emit, messages: list[dict],
+             interactive: bool = True) -> None:
     """Run each tool call, append the tool message to `messages`, persist it."""
     for call in tool_calls:
         fn = call.get("function") or {}
@@ -89,9 +90,15 @@ def _execute(tool_calls: list, depth: int, conversation_id: str | None, emit, me
         except ValueError as exc:
             result = f"ERROR: could not parse arguments for {name}: {exc}"
 
+        allowed = True
+        if result is None and approvals.needs_approval(name):
+            allowed, denial = approvals.request(name, args, conversation_id, emit, interactive)
+            if not allowed:
+                result = denial
+
         emit("tool_start", {"name": name, "args": args})
         started = time.time()
-        if result is None:
+        if result is None and allowed:
             result = tools.run(name, args, {"depth": depth, "conversation_id": conversation_id})
         emit("tool_end", {"name": name, "ms": int((time.time() - started) * 1000),
                           "result": result[:1500]})
@@ -107,7 +114,8 @@ def _execute(tool_calls: list, depth: int, conversation_id: str | None, emit, me
                            tool_call_id=call.get("id") or f"call_{name}", name=name)
 
 
-def _loop(messages: list[dict], depth: int, conversation_id: str | None, emit) -> str:
+def _loop(messages: list[dict], depth: int, conversation_id: str | None, emit,
+          interactive: bool = True) -> str:
     for _ in range(cfg.max_steps):
         text, tool_calls = llm.complete(
             messages,
@@ -119,7 +127,7 @@ def _loop(messages: list[dict], depth: int, conversation_id: str | None, emit) -
             messages.append({"role": "assistant", "content": text or "", "tool_calls": tool_calls})
             if conversation_id:
                 db.add_message(conversation_id, "assistant", content=text or "", tool_calls=tool_calls)
-            _execute(tool_calls, depth, conversation_id, emit, messages)
+            _execute(tool_calls, depth, conversation_id, emit, messages, interactive)
             if conversation_id:
                 # The database is the single source of truth for a persisted chat.
                 messages = [{"role": "system", "content": build_system_prompt()}] + history(conversation_id)
@@ -137,11 +145,12 @@ def _loop(messages: list[dict], depth: int, conversation_id: str | None, emit) -
     return note
 
 
-def run_agent(conversation_id: str, user_text: str, emit=lambda kind, data: None) -> str:
+def run_agent(conversation_id: str, user_text: str, emit=lambda kind, data: None,
+              interactive: bool = True) -> str:
     db.maybe_set_title(conversation_id, user_text)
     db.add_message(conversation_id, "user", content=user_text)
     messages = [{"role": "system", "content": build_system_prompt()}] + history(conversation_id)
-    return _loop(messages, depth=0, conversation_id=conversation_id, emit=emit)
+    return _loop(messages, depth=0, conversation_id=conversation_id, emit=emit, interactive=interactive)
 
 
 def run_task(task: str, depth: int = 1) -> str:
@@ -150,4 +159,4 @@ def run_task(task: str, depth: int = 1) -> str:
         {"role": "system", "content": build_system_prompt()},
         {"role": "user", "content": task},
     ]
-    return _loop(messages, depth=depth, conversation_id=None, emit=lambda kind, data: None)
+    return _loop(messages, depth=depth, conversation_id=None, emit=lambda kind, data: None, interactive=False)

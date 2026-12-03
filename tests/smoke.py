@@ -150,6 +150,58 @@ def main() -> int:
         check("delegate depth guard",
               "ERROR" in tools.run("delegate", {"task": "x"}, {"depth": 5}))
 
+        print("approvals")
+        import threading
+
+        from app import agent as agent_mod
+        from app import approvals as approvals_mod
+        from app import db as db_mod
+
+        seen: list[dict] = []
+        outcome: dict = {}
+
+        def worker() -> None:
+            outcome["value"] = approvals_mod.request(
+                "run_shell", {"command": "echo x"}, "conv-test",
+                lambda kind, data: seen.append(data), interactive=True)
+
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.start()
+        for _ in range(50):
+            if seen:
+                break
+            time.sleep(0.1)
+        check("approval requested", bool(seen), str(seen))
+        if seen:
+            approvals_mod.decide(seen[0]["id"], True)
+            thread.join(timeout=10)
+            check("approved tool allowed", outcome.get("value", (False, ""))[0] is True, str(outcome))
+
+        unattended = approvals_mod.request("run_shell", {}, None, lambda k, d: None, interactive=False)
+        check("unattended run denied", unattended[0] is False and "human" in unattended[1], str(unattended))
+        approved_rows = requests.get(f"{BASE}/api/approvals?status=approved", timeout=10).json()
+        check("approval recorded", any(r["tool"] == "run_shell" for r in approved_rows))
+        check("unknown approval 404",
+              requests.post(f"{BASE}/api/approvals/nope", json={"approved": True}, timeout=10).status_code == 404)
+
+        gated = db_mod.create_conversation("gating")
+        agent_mod.run_agent(gated["id"], "please run shell", interactive=False)
+        tool_output = " ".join(m["content"] or "" for m in db_mod.list_messages(gated["id"]) if m["role"] == "tool")
+        check("agent loop enforces approval", "needs a human" in tool_output, tool_output[:160])
+
+        print("inbound hooks")
+        made = requests.post(f"{BASE}/api/hooks", timeout=10,
+                             json={"slug": "deploy", "prompt_template": "Handle this: {{body}}", "secret": "s3cret"})
+        check("hook created", made.status_code == 200, made.text[:200])
+        check("hook rejects bad secret",
+              requests.post(f"{BASE}/api/hooks/deploy", json={"x": 1}, timeout=10).status_code == 401)
+        fired = requests.post(f"{BASE}/api/hooks/deploy", json={"x": 1}, timeout=90,
+                              headers={"X-Hook-Secret": "s3cret"})
+        check("hook ran the agent",
+              fired.status_code == 200 and "Mock model" in (fired.json().get("reply") or ""), fired.text[:200])
+        convs = requests.get(f"{BASE}/api/conversations", timeout=10).json()
+        check("hook conversation created", any(c["title"].startswith("hook: deploy") for c in convs))
+
         print()
         if failures:
             print(f"{len(failures)} check(s) failed: {', '.join(failures)}")
