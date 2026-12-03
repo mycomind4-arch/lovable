@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Superagent</title>
+<style>
+  :root {
+    --bg: #0b0d10; --panel: #12151a; --panel-2: #171b21; --line: #242a33;
+    --fg: #e6e9ee; --muted: #8b94a3; --accent: #7ce0a3; --accent-dim: #2c4d3a;
+    --danger: #f2746b; --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg); color: var(--fg);
+    font: 15px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    display: grid; grid-template-columns: 268px 1fr; overflow: hidden;
+  }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  /* sidebar */
+  aside { background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+  .brand { padding: 18px 16px 12px; display: flex; align-items: center; gap: 9px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--accent-dim); }
+  .brand b { font-size: 15px; letter-spacing: -0.01em; }
+  .brand span { margin-left: auto; font-size: 11px; color: var(--muted); }
+  .new { margin: 0 12px 10px; padding: 9px 12px; border: 1px solid var(--line); border-radius: var(--radius);
+         background: var(--panel-2); text-align: left; font-size: 13.5px; }
+  .new:hover { border-color: var(--accent); color: var(--accent); }
+  .convs { flex: 1; overflow-y: auto; padding: 4px 8px 8px; }
+  .conv { padding: 9px 10px; border-radius: 8px; font-size: 13.5px; color: var(--muted);
+          display: flex; gap: 8px; align-items: center; cursor: pointer; }
+  .conv:hover { background: var(--panel-2); color: var(--fg); }
+  .conv.active { background: var(--panel-2); color: var(--fg); box-shadow: inset 2px 0 0 var(--accent); }
+  .conv span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+  .conv i { font-style: normal; font-size: 11px; opacity: 0; }
+  .conv:hover i { opacity: .7; }
+  .sidefoot { border-top: 1px solid var(--line); padding: 10px 12px; display: grid; gap: 6px; }
+  .sidefoot button { background: none; border: 0; text-align: left; padding: 5px 4px; font-size: 13px; color: var(--muted); }
+  .sidefoot button:hover { color: var(--accent); }
+  /* main */
+  main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  header { padding: 14px 26px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px; }
+  header h1 { font-size: 14px; font-weight: 600; margin: 0; }
+  .pill { font-size: 11px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); }
+  .pill.warn { color: #f0c674; border-color: #4a3d1f; background: #221d10; }
+  #log { flex: 1; overflow-y: auto; padding: 26px; display: flex; flex-direction: column; gap: 18px; scroll-behavior: smooth; }
+  .empty { margin: auto; text-align: center; color: var(--muted); max-width: 460px; }
+  .empty h2 { color: var(--fg); font-size: 22px; letter-spacing: -0.02em; margin: 0 0 8px; }
+  .empty p { margin: 0 0 16px; font-size: 14px; }
+  .empty button { background: var(--panel-2); border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px;
+                  font-size: 12.5px; margin: 3px; color: var(--muted); }
+  .empty button:hover { color: var(--accent); border-color: var(--accent); }
+  .msg { max-width: 780px; width: 100%; margin: 0 auto; }
+  .msg.user .body { background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--radius);
+                    padding: 11px 14px; white-space: pre-wrap; }
+  .msg.agent .body { white-space: pre-wrap; }
+  .who { font-size: 11px; text-transform: uppercase; letter-spacing: .09em; color: var(--muted); margin-bottom: 6px; }
+  .tools { display: grid; gap: 6px; margin: 8px 0; }
+  .tool { font: 12.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; border: 1px solid var(--line);
+          border-left: 2px solid var(--accent); border-radius: 6px; background: var(--panel); }
+  .tool summary { padding: 6px 10px; color: var(--muted); cursor: pointer; list-style: none; }
+  .tool summary::-webkit-details-marker { display: none; }
+  .tool b { color: var(--fg); font-weight: 500; }
+  .tool pre { margin: 0; padding: 0 10px 9px; white-space: pre-wrap; color: var(--muted); max-height: 220px; overflow: auto; }
+  .tool.err { border-left-color: var(--danger); }
+  .typing::after { content: "▍"; color: var(--accent); animation: blink 1s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+  /* composer */
+  .composer { padding: 12px 26px 20px; }
+  .box { max-width: 780px; margin: 0 auto; border: 1px solid var(--line); border-radius: 14px;
+         background: var(--panel); padding: 8px 8px 8px 14px; display: flex; gap: 8px; align-items: flex-end; }
+  .box:focus-within { border-color: var(--accent-dim); }
+  textarea { flex: 1; resize: none; border: 0; background: none; color: var(--fg); font: inherit;
+             padding: 8px 0; max-height: 180px; outline: none; }
+  .send { background: var(--accent); color: #06110b; border: 0; border-radius: 9px; padding: 8px 14px; font-weight: 600; font-size: 13.5px; }
+  .send:disabled { opacity: .4; cursor: default; }
+  /* drawer */
+  .drawer { position: fixed; top: 0; right: 0; height: 100%; width: min(460px, 100%); background: var(--panel);
+            border-left: 1px solid var(--line); transform: translateX(101%); transition: transform .22s ease;
+            display: flex; flex-direction: column; z-index: 20; }
+  .drawer.open { transform: none; }
+  .drawer header { padding: 14px 18px; }
+  .drawer .content { padding: 16px 18px; overflow-y: auto; display: grid; gap: 12px; align-content: start; }
+  .row { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; font-size: 13px; }
+  .row small { color: var(--muted); display: block; margin-top: 3px; }
+  input, .drawer textarea { width: 100%; background: var(--panel-2); border: 1px solid var(--line);
+            border-radius: 8px; padding: 8px 10px; color: var(--fg); font: inherit; }
+  .drawer .send { width: 100%; margin-top: 4px; }
+  .muted { color: var(--muted); font-size: 12.5px; }
+</style>
+</head>
+<body>
+<aside>
+  <div class="brand"><span class="dot"></span><b id="agentName">Superagent</b><span id="toolCount"></span></div>
+  <button class="new" id="newChat">+ New conversation</button>
+  <div class="convs" id="convs"></div>
+  <div class="sidefoot">
+    <button data-drawer="workflows">Scheduled workflows</button>
+    <button data-drawer="memory">Memory</button>
+    <button data-drawer="skills">Skills</button>
+  </div>
+</aside>
+
+<main>
+  <header>
+    <h1 id="chatTitle">New conversation</h1>
+    <span class="pill" id="modelPill">model</span>
+    <span class="pill" id="modePill"></span>
+  </header>
+  <div id="log"></div>
+  <div class="composer">
+    <div class="box">
+      <textarea id="input" rows="1" placeholder="Ask for something, or give it a job…"></textarea>
+      <button class="send" id="send">Send</button>
+    </div>
+  </div>
+</main>
+
+<div class="drawer" id="drawer">
+  <header style="display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--line)">
+    <h1 id="drawerTitle" style="font-size:14px;margin:0;flex:1"></h1>
+    <button class="new" style="margin:0;padding:5px 10px" id="drawerClose">Close</button>
+  </header>
+  <div class="content" id="drawerContent"></div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let conversationId = null;
+let busy = false;
+let health = {};
+
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+async function api(path, options) {
+  const res = await fetch(path, options);
+  if (!res.ok) throw new Error((await res.text()).slice(0, 300));
+  return res.headers.get("content-type")?.includes("json") ? res.json() : res.text();
+}
+
+function addMessage(role, text) {
+  const el = document.createElement("div");
+  el.className = "msg " + (role === "user" ? "user" : "agent");
+  el.innerHTML = `<div class="who">${role === "user" ? "You" : esc(health.agent || "Superagent")}</div>
+                  <div class="body"></div>`;
+  el.querySelector(".body").textContent = text || "";
+  $("log").appendChild(el);
+  scrollDown();
+  return el;
+}
+
+function scrollDown() {
+  const log = $("log");
+  log.scrollTop = log.scrollHeight;
+}
+
+function addTool(name, args) {
+  const el = document.createElement("details");
+  el.className = "tool";
+  const arg = Object.values(args || {}).map((v) => (typeof v === "string" ? v : JSON.stringify(v))).join(" · ");
+  el.innerHTML = `<summary>▸ <b>${esc(name)}</b> ${esc(arg).slice(0, 120)} <span class="ms"></span></summary><pre>running…</pre>`;
+  $("log").appendChild(el);
+  scrollDown();
+  return el;
+}
+
+function finishTool(el, data) {
+  el.querySelector(".ms").textContent = data.ms ? `· ${data.ms}ms` : "";
+  el.querySelector("pre").textContent = data.result || "";
+  if ((data.result || "").startsWith("ERROR")) el.classList.add("err");
+}
+
+function renderHistory(rows) {
+  $("log").innerHTML = "";
+  const tools = new Map();
+  rows.forEach((row) => {
+    if (row.role === "user") addMessage("user", row.content);
+    else if (row.role === "tool") {
+      const el = addTool(row.name || "tool", {});
+      finishTool(el, { result: row.content, ms: 0 });
+      tools.set(row.tool_call_id, el);
+    } else if (row.role === "assistant" && (row.content || "").trim()) addMessage("agent", row.content);
+  });
+  if (!rows.length) renderEmpty();
+}
+
+function renderEmpty() {
+  $("log").innerHTML = `<div class="empty">
+    <h2>What should I take off your plate?</h2>
+    <p>I can read and write files in the workspace, run shell commands, search the web, keep memory,
+       store records, delegate to sub-agents and schedule recurring work.</p>
+    <div>
+      <button data-prompt="What time is it, and what tools do you have?">Inspect yourself</button>
+      <button data-prompt="Search the web for local LLM agent frameworks and summarise the top three.">Research something</button>
+      <button data-prompt="Write a file called notes.md with a short plan for today, then read it back to verify.">Write and verify a file</button>
+    </div></div>`;
+  document.querySelectorAll(".empty button").forEach((b) =>
+    b.addEventListener("click", () => { $("input").value = b.dataset.prompt; $("input").focus(); }));
+}
+
+async function loadConversations() {
+  const rows = await api("/api/conversations");
+  $("convs").innerHTML = "";
+  rows.forEach((c) => {
+    const el = document.createElement("div");
+    el.className = "conv" + (c.id === conversationId ? " active" : "");
+    el.innerHTML = `<span>${esc(c.title)}</span><i title="delete">✕</i>`;
+    el.addEventListener("click", (e) => {
+      if (e.target.tagName === "I") { removeConversation(c.id); return; }
+      openConversation(c.id, c.title);
+    });
+    $("convs").appendChild(el);
+  });
+}
+
+async function openConversation(id, title) {
+  conversationId = id;
+  $("chatTitle").textContent = title || "Conversation";
+  $("log").innerHTML = "";
+  renderHistory(await api(`/api/conversations/${id}/messages`));
+  loadConversations();
+}
+
+async function removeConversation(id) {
+  await api(`/api/conversations/${id}`, { method: "DELETE" });
+  if (id === conversationId) { conversationId = null; $("chatTitle").textContent = "New conversation"; $("log").innerHTML = ""; renderEmpty(); }
+  loadConversations();
+}
+
+async function send() {
+  const text = $("input").value.trim();
+  if (!text || busy) return;
+  busy = true;
+  $("send").disabled = true;
+  $("input").value = "";
+  $("input").style.height = "auto";
+  if (!conversationId) $("log").innerHTML = "";
+  addMessage("user", text);
+
+  let bubble = null;
+  let pending = null;
+
+  try {
+    const res = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: text, conversation_id: conversationId }),
+    });
+    if (!res.ok) throw new Error((await res.text()).slice(0, 300));
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const frames = buffer.split("\n\n");
+      buffer = frames.pop() || "";
+      for (const frame of frames) {
+        const eventLine = frame.split("\n").find((l) => l.startsWith("event:"));
+        const dataLine = frame.split("\n").find((l) => l.startsWith("data:"));
+        if (!eventLine || !dataLine) continue;
+        const event = eventLine.slice(6).trim();
+        const data = JSON.parse(dataLine.slice(5).trim());
+
+        if (event === "conversation") { conversationId = data.id; }
+        else if (event === "token") {
+          if (!bubble) { bubble = addMessage("agent", ""); bubble.querySelector(".body").classList.add("typing"); }
+          bubble.querySelector(".body").textContent += data.text;
+          scrollDown();
+        }
+        else if (event === "tool_start") {
+          if (bubble) bubble.querySelector(".body").classList.remove("typing");
+          bubble = null;
+          pending = addTool(data.name, data.args);
+        }
+        else if (event === "tool_end") { if (pending) { finishTool(pending, data); pending = null; } }
+        else if (event === "final") {
+          if (!bubble) bubble = addMessage("agent", "");
+          bubble.querySelector(".body").classList.remove("typing");
+          bubble.querySelector(".body").textContent = data.text;
+          bubble = null;
+        }
+        else if (event === "error") addMessage("agent", "⚠ " + data.message);
+      }
+    }
+  } catch (err) {
+    addMessage("agent", "⚠ " + err.message);
+  } finally {
+    busy = false;
+    $("send").disabled = false;
+    $("input").focus();
+    loadConversations();
+    const conv = (await api("/api/conversations")).find((c) => c.id === conversationId);
+    if (conv) $("chatTitle").textContent = conv.title;
+  }
+}
+
+// ---------------------------------------------------------------- drawer
+async function openDrawer(kind) {
+  $("drawer").classList.add("open");
+  const titles = { workflows: "Scheduled workflows", memory: "Memory", skills: "Skills" };
+  $("drawerTitle").textContent = titles[kind];
+  const box = $("drawerContent");
+  box.innerHTML = '<p class="muted">Loading…</p>';
+
+  if (kind === "workflows") {
+    const rows = await api("/api/workflows");
+    box.innerHTML = rows.map((w) => `<div class="row"><b>${esc(w.name)}</b><small>${esc(w.cron)} · last run ${esc(w.last_run_at || "never")}</small>
+      <small>${esc(w.prompt).slice(0, 160)}</small></div>`).join("") || '<p class="muted">No workflows yet.</p>';
+    box.insertAdjacentHTML("beforeend", `
+      <input id="wfName" placeholder="Name, e.g. Morning brief" />
+      <input id="wfCron" placeholder="Cron, e.g. 0 8 * * *" />
+      <textarea id="wfPrompt" rows="3" placeholder="What should the agent do when it fires?"></textarea>
+      <button class="send" id="wfAdd">Schedule it</button>`);
+    $("wfAdd").onclick = async () => {
+      try {
+        await api("/api/workflows", { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: $("wfName").value, cron: $("wfCron").value, prompt: $("wfPrompt").value }) });
+        openDrawer("workflows");
+      } catch (e) { alert(e.message); }
+    };
+  }
+
+  if (kind === "memory") {
+    const rows = await api("/api/memories");
+    box.innerHTML = rows.map((m) => `<div class="row"><b>${esc(m.kind)}</b><small>${esc(m.content)}</small></div>`).join("")
+      || '<p class="muted">Nothing saved yet.</p>';
+    box.insertAdjacentHTML("beforeend", `<input id="memText" placeholder="Add something to remember" />
+      <button class="send" id="memAdd">Save</button>`);
+    $("memAdd").onclick = async () => {
+      await api("/api/memories", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: $("memText").value }) });
+      openDrawer("memory");
+    };
+  }
+
+  if (kind === "skills") {
+    const rows = await api("/api/skills");
+    box.innerHTML = rows.map((s) => `<div class="row"><b>${esc(s.name)}</b><small>${esc(s.description)}</small></div>`).join("")
+      || '<p class="muted">No skills installed. Drop a .md file into app/skills/.</p>';
+  }
+}
+
+$("drawerClose").onclick = () => $("drawer").classList.remove("open");
+document.querySelectorAll("[data-drawer]").forEach((b) => b.onclick = () => openDrawer(b.dataset.drawer));
+$("newChat").onclick = () => { conversationId = null; $("chatTitle").textContent = "New conversation"; $("log").innerHTML = ""; renderEmpty(); loadConversations(); };
+$("send").onclick = send;
+$("input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
+});
+$("input").addEventListener("input", (e) => {
+  e.target.style.height = "auto";
+  e.target.style.height = Math.min(e.target.scrollHeight, 180) + "px";
+});
+
+(async function boot() {
+  health = await api("/api/health");
+  $("agentName").textContent = health.agent;
+  $("toolCount").textContent = health.tools + " tools";
+  $("modelPill").textContent = health.model;
+  $("modePill").textContent = health.mock ? "mock model (no API key)" : "live";
+  if (health.mock) $("modePill").classList.add("warn");
+  renderEmpty();
+  await loadConversations();
+})();
+</script>
+</body>
+</html>
