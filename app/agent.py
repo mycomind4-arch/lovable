@@ -75,7 +75,7 @@ def history(conversation_id: str) -> list[dict]:
 
 
 def _execute(tool_calls: list, depth: int, conversation_id: str | None, emit, messages: list[dict],
-             interactive: bool = True) -> None:
+             interactive: bool = True, permitted: set[str] | None = None) -> None:
     """Run each tool call, append the tool message to `messages`, persist it."""
     for call in tool_calls:
         fn = call.get("function") or {}
@@ -84,6 +84,8 @@ def _execute(tool_calls: list, depth: int, conversation_id: str | None, emit, me
 
         args: dict = {}
         result: str | None = None
+        if permitted is not None and name not in permitted:
+            result = "ERROR: tool '%s' is not available to this sub-agent." % name
         try:
             parsed = json.loads(raw) if raw.strip() else {}
             if not isinstance(parsed, dict):
@@ -118,11 +120,12 @@ def _execute(tool_calls: list, depth: int, conversation_id: str | None, emit, me
 
 
 def _loop(messages: list[dict], depth: int, conversation_id: str | None, emit,
-          interactive: bool = True, model: str | None = None) -> str:
+          interactive: bool = True, model: str | None = None,
+          permitted: set[str] | None = None) -> str:
     for _ in range(cfg.max_steps):
         text, tool_calls = llm.complete(
             messages,
-            tools.schemas(),
+            tools.schemas(permitted),
             on_token=lambda piece: emit("token", {"text": piece}),
             model=model,
         )
@@ -131,7 +134,7 @@ def _loop(messages: list[dict], depth: int, conversation_id: str | None, emit,
             messages.append({"role": "assistant", "content": text or "", "tool_calls": tool_calls})
             if conversation_id:
                 db.add_message(conversation_id, "assistant", content=text or "", tool_calls=tool_calls)
-            _execute(tool_calls, depth, conversation_id, emit, messages, interactive)
+            _execute(tool_calls, depth, conversation_id, emit, messages, interactive, permitted)
             if conversation_id:
                 # The database is the single source of truth for a persisted chat.
                 messages = [{"role": "system", "content": build_system_prompt(conversation_id)}] + history(conversation_id)
@@ -158,10 +161,11 @@ def run_agent(conversation_id: str, user_text: str, emit=lambda kind, data: None
                  model=models.get(conversation_id))
 
 
-def run_task(task: str, depth: int = 1) -> str:
+def run_task(task: str, depth: int = 1, allowed: set[str] | None = None) -> str:
     """Sub-agent run: same tools, no persistence, returns only the final text."""
     messages = [
         {"role": "system", "content": build_system_prompt()},
         {"role": "user", "content": task},
     ]
-    return _loop(messages, depth=depth, conversation_id=None, emit=lambda kind, data: None, interactive=False)
+    return _loop(messages, depth=depth, conversation_id=None, emit=lambda kind, data: None,
+                 interactive=False, permitted=allowed)

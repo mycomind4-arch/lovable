@@ -41,8 +41,10 @@ def tool(name: str, description: str, params: dict, required: list[str] | None =
     return register
 
 
-def schemas() -> list[dict]:
-    return [entry["schema"] for entry in TOOLS.values()]
+def schemas(permitted: set[str] | None = None) -> list[dict]:
+    if permitted is None:
+        return [entry["schema"] for entry in TOOLS.values()]
+    return [entry["schema"] for name, entry in TOOLS.items() if name in permitted]
 
 
 def run(name: str, args: dict, ctx: dict) -> str:
@@ -404,4 +406,4 @@ def delegate(task: str, ctx=None) -> str:
 
 # Modules that register extra tools on import. Keep at the bottom: they import
 # this module for the decorator, so TOOLS and tool() must already exist.
-from . import browser_tools, tools_extra  # noqa: E402,F401
+from . import browser_tools, tools_extra, tools_kimi  # noqa: E402,F401

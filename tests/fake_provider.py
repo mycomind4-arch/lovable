@@ -26,10 +26,28 @@ def frame(delta: dict, finish: str | None = None) -> str:
     }) + "\n\n"
 
 
+def has_image(messages: list[dict]) -> bool:
+    for message in messages:
+        content = message.get("content")
+        if isinstance(content, list):
+            if any(isinstance(part, dict) and part.get("type") == "image_url" for part in content):
+                return True
+    return False
+
+
 @app.post("/v1/chat/completions")
 async def completions(request: Request):
     body = await request.json()
     messages = body.get("messages", [])
+    if has_image(messages):
+        if not body.get("stream"):
+            return JSONResponse({"choices": [{"message": {
+                "role": "assistant", "content": "image received"}}]})
+        def vision():
+            yield frame({"content": "image received"})
+            yield frame({}, finish="stop")
+            yield "data: [DONE]\n\n"
+        return StreamingResponse(vision(), media_type="text/event-stream")
     last = messages[-1] if messages else {}
     first_turn = last.get("role") == "user"
 

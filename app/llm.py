@@ -138,3 +138,21 @@ def _mock(messages: list[dict], on_token=None) -> tuple[str, list]:
         for i in range(0, len(out), 18):
             on_token(out[i:i + 18])
     return out, []
+
+
+def describe_image(data_url: str, question: str) -> str:
+    """Send one image plus a question to the model (multimodal input)."""
+    if cfg.mock:
+        return "ERROR: reading images needs a real provider key; this run is mocked."
+    messages = [{
+        "role": "user",
+        "content": [
+            {"type": "text", "text": question},
+            {"type": "image_url", "image_url": {"url": data_url}},
+        ],
+    }]
+    try:
+        text, _ = _plain(messages, None)
+    except LLMError as exc:
+        return f"ERROR: {exc}"
+    return text or "(the model returned no description)"

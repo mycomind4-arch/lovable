@@ -4,8 +4,9 @@ A personal AI agent you run yourself. Same shape as Base44's Superagent: a chat 
 agent loop with a real tool registry, persistent memory, records, sub-agents and scheduled
 workflows, all on your machine, in one Python package.
 
-- **41 tools** the model can actually call: files, precise edits, shell, a persistent Python runner, web,
-  a real browser it drives, memory, records, skills, workflows, plans, delegation, publishing
+- **47 tools** the model can actually call: paged file reads, precise edits, ripgrep-style search, shell
+  with background tasks, a persistent Python runner, web, a real browser it drives, memory, records,
+  skills, workflows, plans, typed sub-agents, publishing, images
 - **Streaming** answers and a live tool trace in the browser
 - **Persistent** conversations, memory and records in SQLite
 - **Scheduled work**: cron workflows wake the same agent with no one watching
@@ -62,18 +63,18 @@ are the reliable small ones.
 
 | Group | Tools |
 | --- | --- |
-| Files | `read_file` `write_file` `edit_file` `append_file` `list_files` `find_files` `grep` |
-| Machine | `run_shell` `python` `current_time` |
+| Files | `read_file` (paged) `write_file` `edit_file` (`replace_all`) `append_file` `list_files` `find_files` (paged, newest first) `grep` (ripgrep-style modes) |
+| Machine | `run_shell` `bash` (cwd, background) `shell_output` `shell_list` `shell_kill` `python` `current_time` |
 | Web | `web_search` `fetch_url` `browser_navigate` `browser_view` `browser_click` `browser_type` `browser_press_key` `browser_scroll` `browser_console_exec` `browser_screenshot` `browser_close` |
 | Memory | `save_memory` `search_memory` |
 | Records | `entity_create` `entity_list` `entity_get` `entity_update` `entity_delete` `describe_entity` |
 | Skills | `list_skills` `use_skill` |
 | Workflows | `create_workflow` `list_workflows` `delete_workflow` |
-| Delegation | `delegate` (a sub-agent with the same tools, capped by `MAX_DEPTH`) |
+| Delegation | `delegate` (any sub-agent) `task` (typed: `explore`, `coder`, `plan`) |
 | Plan | `update_plan` `read_plan` |
 | Messaging | `notify_user` `ask_user` |
 | Publish | `publish_site` |
-| Media | `generate_image` |
+| Media | `generate_image` `read_media` (vision) |
 
 Every tool returns a string and never raises: failures come back as `ERROR: ...` so the model can
 recover instead of the run dying. All file and shell work is confined to `workspace/`.
@@ -178,6 +179,7 @@ python tests/e2e.py           # 32 checks, one walk through every route and capa
 python tests/smoke.py         # 35 checks: loop, tools, history, memory, workflows, approvals, hooks, UI
 python tests/tools_test.py    # 20 checks: edits, python session, plan, messaging, publish, images
 python tests/browser_test.py  # real Chromium against a local page: click, type, JS, screenshot
+python tests/kimi_test.py     # 22 checks: paged reads, ripgrep modes, background bash, sub-agent allowlist, vision
 python tests/provider_test.py # real provider path, incl. streamed tool-call deltas
 python tests/telegram_test.py # Telegram channel against a fake Bot API
 python tests/mcp_test.py      # MCP client against a local stdio server
@@ -266,6 +268,20 @@ prompt on every turn, the way Manus keeps `todo.md`. `notify_user` sends a short
 without blocking. `ask_user` asks a question and blocks until the answer arrives, which is
 different from an approval: it returns text to the model, not a yes or no.
 
+## Long jobs and images
+
+`bash` takes `cwd`, `timeout` and `run_in_background`. A background call returns a task id
+immediately and the agent polls `shell_output` while it keeps working, then `shell_kill` if it
+needs stopping. `shell_list` shows what is still running.
+
+`task` is the typed version of delegation. `explore` gets read-only tools and reports with file
+references, `coder` gets the edit and execution tools, `plan` investigates and returns a numbered
+plan. A sub-agent is refused any tool outside its allowlist, at the tool-call boundary, so the
+restriction holds even if the model tries.
+
+`read_media` sends an image from the workspace to the model as multimodal input, so the agent can
+look at a screenshot it just took with `browser_screenshot` and answer questions about it.
+
 ## Publishing
 
 `publish_site("dist", "report")` copies a workspace directory into `public/report/` and serves it
@@ -293,8 +309,8 @@ from the same chat with `/approve <id>` or `/deny <id>`.
 
 ## Approvals
 
-`REQUIRE_APPROVAL` lists the tools that need a human's permission (default `run_shell` and
-`entity_delete`). The agent blocks, the UI renders an Approve/Deny card, and the decision is
+`REQUIRE_APPROVAL` lists the tools that need a human's permission (default `run_shell`, `bash`
+and `entity_delete`). The agent blocks, the UI renders an Approve/Deny card, and the decision is
 recorded in the `approvals` table. When nobody is watching, meaning a scheduled run, a webhook or a
 sub-agent, the tool is refused immediately with a message telling the model it needs a human. An
 unattended run can never quietly do something destructive. `APPROVAL_TIMEOUT` defaults to 300s.

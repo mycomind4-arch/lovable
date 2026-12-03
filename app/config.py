@@ -63,7 +63,7 @@ class Config:
         # Tools a human must approve before they run (comma separated, empty disables).
         self.require_approval = {
             name.strip()
-            for name in os.getenv("REQUIRE_APPROVAL", "run_shell,entity_delete").split(",")
+            for name in os.getenv("REQUIRE_APPROVAL", "run_shell,bash,entity_delete").split(",")
             if name.strip()
         }
         self.approval_timeout = int(os.getenv("APPROVAL_TIMEOUT", "300"))
