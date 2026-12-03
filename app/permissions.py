@@ -281,8 +281,15 @@ PRESETS: dict[str, list[dict]] = {
          "action": "allow", "note": "build and test"},
         {"tool": "bash", "match": r"\b(git\s+push|git\s+reset\s+--hard|git\s+clean|rm\s+-r)", "action": "ask",
          "note": "destructive or outward-facing"},
-        {"tool": "github_*", "action": "allow", "scope": "unattended", "note": "reads only; writes ask below",
-         "priority": -1},
+        # Reads only. A broad `github_*` allow would also cover commits and merges, so the read
+        # tools are named by family and everything that writes keeps its normal behaviour.
+        {"tool": "github_list_*", "action": "allow", "scope": "unattended", "note": "GitHub reads"},
+        {"tool": "github_get_*", "action": "allow", "scope": "unattended", "note": "GitHub reads"},
+        {"tool": "github_read_file", "action": "allow", "scope": "unattended", "note": "GitHub reads"},
+        {"tool": "github_repo_info", "action": "allow", "scope": "unattended", "note": "GitHub reads"},
+        {"tool": "github_search_code", "action": "allow", "scope": "unattended", "note": "GitHub reads"},
+        {"tool": "github_pull_diff", "action": "allow", "scope": "unattended", "note": "GitHub reads"},
+        {"tool": "github_ci_status", "action": "allow", "scope": "unattended", "note": "GitHub reads"},
     ],
     "locked": [
         {"tool": "*", "action": "ask", "note": "ask for everything", "priority": -10},

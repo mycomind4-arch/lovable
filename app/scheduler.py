@@ -1,4 +1,9 @@
-"""Cron scheduler: workflows wake the same agent, unattended."""
+"""Cron scheduler: tasks wake the same agent, unattended.
+
+Triggers come from `schedules.build_trigger`, so cron, interval and one-time
+tasks share one definition of "valid". The work itself lives in
+`schedules.fire`, which handles overlap, retries, history and notifications.
+"""
 
 import threading
 
@@ -21,19 +26,22 @@ def parse_cron(expression: str) -> CronTrigger:
 
 
 def _fire(workflow: dict) -> None:
-    from .agent import run_agent
+    """Run one task now. Kept as the single entry point the scheduler and tests call."""
+    from . import schedules
 
-    conversation = db.create_conversation(title=f"{workflow['name']} (scheduled)")
-    run_id = db.start_run(workflow["id"], conversation["id"])
-    db.mark_workflow_run(workflow["id"])
-    try:
-        output = run_agent(conversation["id"], workflow["prompt"], interactive=False)
-        db.finish_run(run_id, "success", output)
-    except Exception as exc:  # noqa: BLE001 - a failed run must not kill the scheduler
-        db.finish_run(run_id, "failed", f"{type(exc).__name__}: {exc}")
+    schedules.execute(workflow["id"])
+
+
+def _fire_with_retries(workflow_id: str) -> None:
+    from . import schedules
+
+    schedules.fire(workflow_id)
 
 
 def reload_jobs() -> None:
+    from . import schedules
+
+    schedules.ensure()
     with _guard:
         for job in scheduler.get_jobs():
             job.remove()
@@ -41,16 +49,20 @@ def reload_jobs() -> None:
             if not workflow["enabled"]:
                 continue
             try:
-                trigger = parse_cron(workflow["cron"])
+                trigger = schedules.build_trigger(
+                    workflow.get("kind") or "cron", workflow.get("cron") or "", workflow.get("interval_minutes"),
+                    workflow.get("run_at") or "", workflow.get("timezone") or "UTC")
             except ValueError:
-                continue
+                continue  # a bad row must not stop the others from being scheduled
             scheduler.add_job(
-                _fire,
+                _fire_with_retries,
                 trigger=trigger,
-                args=[workflow],
+                args=[workflow["id"]],
                 id=workflow["id"],
                 replace_existing=True,
                 misfire_grace_time=300,
+                coalesce=True,
+                max_instances=1,
             )
 
 
@@ -58,6 +70,10 @@ def start() -> None:
     global _started
     if _started:
         return
+    from . import schedules
+
+    schedules.ensure()
+    schedules.recover()
     scheduler.start()
     _started = True
     reload_jobs()

@@ -7,7 +7,7 @@ the row. "Not implemented" is not a to-do list dressed up as a feature.
 
 ## The tool surface
 
-70 tools, each with a declared risk level, registered exactly once.
+118 tools, each with a declared risk level, registered exactly once.
 
 | Category | Tools |
 | --- | --- |
@@ -16,7 +16,7 @@ the row. "Not implemented" is not a to-do list dressed up as a feature.
 | browser | `browser_navigate` `browser_view` `browser_click` `browser_type` `browser_press_key` `browser_scroll` `browser_console_exec` `browser_screenshot` `browser_close` |
 | web | `web_search` `fetch_url` `http_request` |
 | research | `research` |
-| memory | `save_memory` `search_memory` `forget_memory` |
+| memory | `save_memory` `search_memory` `update_memory` `forget_memory` |
 | knowledge | `kb_add` `kb_add_file` `kb_search` `kb_list` `kb_delete` |
 | records | `entity_create` `entity_list` `entity_get` `entity_update` `entity_delete` `describe_entity` |
 | checkpoints | `snapshot` `rewind` `list_snapshots` `snapshot_diff` |
@@ -24,6 +24,11 @@ the row. "Not implemented" is not a to-do list dressed up as a feature.
 | app builder | `scaffold_app` `dev_server` `build_app` `preview_app` `git_publish` `deploy_app` |
 | delegation | `delegate` `task` |
 | workflows | `create_workflow` `list_workflows` `delete_workflow` |
+| schedule | `schedule_task` `list_schedules` `schedule_history` `pause_schedule` `resume_schedule` `update_schedule` `delete_schedule` `run_schedule_now` |
+| jobs | `start_job` `job_status` `job_result` `list_jobs` `cancel_job` `read_inbox` |
+| github | `github_whoami` `github_list_repos` `github_repo_info` `github_list_files` `github_read_file` `github_search_code` `github_list_branches` `github_list_commits` `github_list_issues` `github_get_issue` `github_list_pulls` `github_get_pull` `github_pull_diff` `github_ci_status` `github_create_issue` `github_comment` `github_set_issue_state` `github_create_branch` `github_commit_file` `github_create_pull` `github_merge_pull` |
+| devtools | `detect_project` `run_tests` `build_project` `lint_project` `launch_app` `running_apps` `app_logs` `stop_app` |
+| permissions | `check_permission` `list_permissions` `set_permission` `remove_permission` |
 | plan | `update_plan` `read_plan` |
 | messaging | `notify_user` `ask_user` |
 | publish | `publish_site` |
@@ -32,6 +37,19 @@ the row. "Not implemented" is not a to-do list dressed up as a feature.
 | system | `sandbox_status` `system_status` `audit_log` |
 
 Anything an MCP server exposes is mounted as `mcp__<server>__<tool>`.
+
+## Autonomy
+
+| Capability | Status |
+| --- | --- |
+| Memory that persists across conversations, with upsert, pins, relevance recall and episode digests | Implemented |
+| Background agent jobs: start, poll, cancel, queue, recover after a restart | Implemented |
+| GitHub inspection and maintenance: repos, files, issues, PRs, diffs, CI, branch + PR workflow | Implemented. No delete, force push, settings or secrets tools exist |
+| Detect, build, test and launch a local project, with parsed test results and a verified launch | Implemented. Test parsing covers pytest, unittest, jest, vitest, cargo, go |
+| Scheduled tasks: cron, interval, one-time, timezones, retries, overlap guard, history | Implemented |
+| Persistent permission policy: allow, ask, deny, scopes, always-on safety floor | Implemented. A guard against mistakes, not a security boundary without bubblewrap |
+| Tasks that survive the server being down | Partial: a missed one-time task runs if less than 24 hours late; otherwise it is reported |
+| Distributed workers or a job queue across machines | Not implemented: one process |
 
 ## Against Kimi (K2 / Kimi CLI)
 

@@ -156,6 +156,26 @@ def main() -> int:
     check("check_permission reports the floor", '"deny"' in dry, dry)
     added = permissions.apply_preset("developer")
     check("developer preset adds rules", len(added) >= 3)
+    # A preset must never grant more than it says. Compare each GitHub tool's unattended decision
+    # with the preset against its decision with an EMPTY policy: the preset may only widen reads.
+    import app.tools_github  # noqa: F401  (registers the github tools)
+    from app import tools as _tools
+    gh = [n for n in _tools.TOOLS if n.startswith("github_")]
+    reads = [n for n in gh if _tools.risk_of(n) == "low"]
+    for stale in permissions.list_rules():
+        permissions.remove_rule(stale["id"])
+    baseline = {n: permissions.explain(n, {"repo": "a/b"}, interactive=False)["decision"] for n in gh}
+    permissions.apply_preset("developer")
+    with_preset = {n: permissions.explain(n, {"repo": "a/b"}, interactive=False)["decision"] for n in gh}
+    widened = [n for n in gh if with_preset[n] != baseline[n]]
+    check("the developer preset widens nothing but GitHub reads", all(n in reads for n in widened), str(widened))
+    check("it never turns a write or a merge from refused into allowed",
+          all(not (baseline[n] != "allow" and with_preset[n] == "allow") for n in gh if n not in reads),
+          str({n: (baseline[n], with_preset[n]) for n in gh if n not in reads}))
+    check("merge is not allowed unattended with the preset",
+          with_preset["github_merge_pull"] != "allow", with_preset["github_merge_pull"])
+    check("every GitHub read is allowed unattended with the preset", all(with_preset[n] == "allow" for n in reads),
+          str({n: with_preset[n] for n in reads if with_preset[n] != "allow"}))
     try:
         permissions.apply_preset("nonsense")
         check("unknown preset rejected", False)
@@ -164,7 +184,10 @@ def main() -> int:
     rid = permissions.list_rules()[0]["id"]
     check("rule removable", permissions.remove_rule(rid) and permissions.get_rule(rid) is None)
     check("removing a missing rule is false, not an error", permissions.remove_rule("nope") is False)
-    check("hits are counted", any(r["hits"] > 0 for r in permissions.list_rules()))
+    permissions.add_rule("bash", "allow", r"^echo hit-counter\b")
+    permissions.evaluate("bash", {"command": "echo hit-counter"})
+    counted = [r for r in permissions.list_rules() if r["match"].startswith("^echo hit-counter")]
+    check("a matching call is counted against its rule", counted and counted[0]["hits"] == 1, str(counted))
 
     print()
     if failures:

@@ -5,7 +5,7 @@ real tool registry, persistent memory, checkpoints, records, knowledge base, app
 building, scheduled work and an admin panel, all on your machine, in one Python
 package.
 
-- **70 tools** the model can actually call, each with a declared risk level
+- **118 tools** the model can actually call, each with a declared risk level
 - **Three operating modes**: `auto`, `ask` (gate risky tools on a human), `plan` (read-only)
 - **Checkpoints**: a workspace snapshot before every mutating turn, with `rewind`
 - **Knowledge base** with BM25 retrieval, no embedding service required
@@ -154,18 +154,101 @@ exists.
 
 ## Modes and permissions
 
+Three layers decide whether a tool call runs. They are checked in this order.
+
+1. **The safety floor.** A short list of catastrophic patterns (recursive delete
+   of `/` or home, piping a download into a shell, writing to a disk device,
+   force-pushing `main`, shutting the machine down) is always refused. No rule,
+   mode or approval can lift it.
+2. **Your policy rules** (persistent, in the database). A rule is a tool name or
+   glob, an optional regex over the call's arguments, an action (`allow`, `ask`
+   or `deny`) and a scope (`global`, `interactive` or `unattended`). `deny`
+   beats `ask` beats `allow`; within one action the most specific rule wins.
+3. **The mode and risk class**, as before, when no rule matches.
+
 | Mode | Behaviour |
 | --- | --- |
 | `auto` | Everything runs. Use it when you are watching. |
 | `ask` (default) | High-risk tools wait for your approval in the chat. |
-| `plan` | Every mutating tool is blocked; the agent researches and writes a plan. |
+| `plan` | Every mutating tool is blocked, whatever the rules say. |
 
-Switch with `/mode`, the header pill, or `POST /api/admin/settings`. Unattended
-runs (scheduled workflows, webhooks, sub-agents) never wait: a gated tool is
-refused immediately with a message telling the model a human is needed.
+An empty policy behaves exactly as before. Rules are what let unattended work
+happen safely: a nightly job is refused any gated tool by default, and an
+`unattended` `allow` rule such as `bash` matching `^git (pull|status)` lets
+exactly that through while the same command in chat still asks.
 
-`GATED_RISKS=high` is the safety net. `REQUIRE_APPROVAL` adds specific names,
-`APPROVAL_ALLOW` pre-approves specific names.
+```bash
+curl -X POST localhost:8000/api/permissions -H 'content-type: application/json' \
+  -d '{"tool":"bash","match":"^npm (test|run build)","action":"allow","scope":"unattended"}'
+curl -X POST localhost:8000/api/permissions/preset/developer   # sensible starting rules
+curl -X POST localhost:8000/api/permissions/check -d '{"tool":"bash","args":{"command":"git push"}}'
+```
+
+The agent can read the policy and dry-run a call with `check_permission`, but
+`set_permission` and `remove_permission` are high risk, so it can never loosen
+its own limits in an unattended run.
+
+Switch mode with `/mode`, the header pill, or `POST /api/admin/settings`.
+`GATED_RISKS=high` is the safety net, `REQUIRE_APPROVAL` adds names, and
+`APPROVAL_ALLOW` pre-approves names.
+
+## Memory
+
+Memory carries across conversations and is relevant rather than merely recent.
+
+- `save_memory` upserts: restating a known fact updates it instead of piling up,
+  and `replaces` corrects an outdated one. Memories have a kind, category,
+  importance (1 to 5) and a pin.
+- The system prompt carries pinned memories, standing instructions and the ones
+  that match what you are asking now (BM25, no embedding service), not just the
+  newest 40.
+- Every finished multi-turn conversation leaves a one-line episode digest, so a
+  new chat can `search_memory` for what was done before. Old episodes fade;
+  facts, preferences and instructions never do.
+- Existing databases are migrated in place.
+
+## Background jobs
+
+`start_job` runs a goal as its own unattended agent and returns at once; the
+chat stays free. `job_status`, `job_result`, `list_jobs` and `cancel_job` follow
+it, and a finished job leaves a note in the inbox (`read_inbox`, `/api/inbox`).
+At most `JOBS_MAX_CONCURRENT` (3) run at once and the rest queue. Each has a
+step budget (`JOBS_MAX_STEPS`). Cancel is cooperative: it lands at the next safe
+point, never mid-write. A job that was running when the server died is marked
+`interrupted`, not left looking alive. A job cannot start another job.
+
+## GitHub
+
+Twenty-one tools inspect and maintain repositories with `GITHUB_TOKEN`: list
+repos, read files, search code, branches, commits, issues, pull requests, diffs
+and CI status (all low risk); create issues, comment, branch, commit a file and
+open a pull request (medium); merge (high). Commits to the default or any
+protected branch are refused, so work goes through a branch and a pull request.
+There is deliberately no tool to delete a repository or branch, force push,
+change settings or touch secrets. The token is scrubbed from every error.
+
+## Build, test and launch
+
+`detect_project` reads the project's own files (node, python, rust, go, make)
+and reports the exact build, test, lint and run commands. `run_tests` runs them
+and returns counts and the names of failing tests for pytest, unittest, jest,
+vitest, cargo and go; the exit code is the authority, and output it does not
+recognise is reported as unparsed rather than guessed. `launch_app` starts an
+app and waits until it really answers HTTP, reporting `running`, `exited` (with
+the log), `timeout` or `port_in_use`; a failed launch is stopped, and stopping
+kills child processes so the port is actually freed.
+
+## Scheduled tasks
+
+`schedule_task` runs work later with nobody present: `cron`, `interval` (every N
+minutes) or `once`, each in an IANA timezone. A task still running when it is
+due again is skipped, not stacked. Failed runs retry with backoff up to
+`max_retries`. `pause_schedule`, `resume_schedule`, `update_schedule`,
+`run_schedule_now` and `schedule_history` manage them, and a failure leaves an
+inbox note. After a restart, interrupted runs are closed out and a one-time task
+that came due while the server was down still runs (within 24 hours). Scheduled
+runs are unattended, so the permission policy decides what they may do, and an
+unattended run cannot create more schedules.
 
 ## Checkpoints
 
@@ -252,18 +335,26 @@ Admin routes: `/api/admin/overview`, `/audit`, `/usage`, `/keys`, `/settings`,
 ## Tests
 
 ```bash
-python tests/v2_test.py       # 103 checks: the fixes plus the capability layer
-python tests/smoke.py         # 35 checks: loop, tools, history, approvals, hooks, UI
-python tests/e2e.py           # 32 checks: every public route
-python tests/tools_test.py    # 20 checks: edits, python session, plan, publish
-python tests/kimi_test.py     # 22 checks: paging, ripgrep, background bash, vision
-python tests/provider_test.py # streamed tool-call deltas against a fake provider
-python tests/mcp_test.py      # MCP round trip against a fake server
-python tests/telegram_test.py # Telegram channel against a fake Bot API
-python tests/browser_test.py  # real Chromium: click, type, JS, screenshot
+python tests/v2_test.py          # 106 checks: the fixes plus the capability layer
+python tests/smoke.py            # loop, tools, history, approvals, hooks, UI
+python tests/e2e.py              # 32 checks: every public route
+python tests/tools_test.py       # edits, python session, plan, publish
+python tests/kimi_test.py        # paging, ripgrep, background bash, vision
+python tests/permissions_test.py # 53 checks: rules, safety floor, scopes, enforcement
+python tests/memory_test.py      # 48 checks: upsert, recall, migration, episodes
+python tests/jobs_test.py        # 48 checks: queue, cap, cancel, recovery
+python tests/github_test.py      # 76 checks: a fake GitHub, token hygiene
+python tests/devtools_test.py    # 88 checks: real projects, real processes
+python tests/schedules_test.py   # 111 checks: kinds, timezones, retries, recovery
+python tests/provider_test.py    # streamed tool-call deltas against a fake provider
+python tests/mcp_test.py         # MCP round trip against a fake server
+python tests/telegram_test.py    # Telegram channel against a fake Bot API
+python tests/browser_test.py     # real Chromium: click, type, JS, screenshot
 ```
 
-All nine pass, in mock mode, with no credentials.
+All pass in mock mode with no credentials. None of them touch a real GitHub
+account: `v2_test` forces an empty token, and `github_test` replaces the network
+with an in-memory GitHub.
 
 The GitHub Actions workflow lives in `ci/github-actions.yml`. Copy it to
 `.github/workflows/ci.yml` once, or push with a token that has the `workflow`
@@ -282,6 +373,13 @@ can reach the port can use the agent's shell.
 ## Limits, stated plainly
 
 - One process, SQLite, in-process scheduler. Not built to scale horizontally.
+- Scheduled tasks and background jobs live in this process: they run only while
+  the server is up. A one-time task missed by more than 24 hours is reported, not run.
+- Permission rules match on a call's arguments with a regex. That is a guard
+  against mistakes, not a security boundary against a determined attacker who can
+  phrase a command a rule did not anticipate; real isolation needs bubblewrap.
+- Test-output parsing covers pytest, unittest, jest, vitest, cargo and go.
+  Anything else is reported as unparsed with its exit code.
 - One owner per install. Many keys, but not many tenants.
 - Shell confinement needs bubblewrap; without it the agent runs with your
   permissions and tells you so.

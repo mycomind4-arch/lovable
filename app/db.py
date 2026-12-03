@@ -320,6 +320,8 @@ def entity_delete(eid: str) -> None:
 # ------------------------------------------------------------------- workflows
 
 def create_workflow(name: str, cron: str, prompt: str) -> dict:
+    from . import schedules
+    schedules.ensure()
     wid = uid()
     execute("INSERT INTO workflows (id, name, cron, prompt, enabled, created_at) VALUES (?,?,?,?,1,?)",
             (wid, name, cron, prompt, now()))

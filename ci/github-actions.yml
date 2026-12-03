@@ -35,4 +35,10 @@ jobs:
           python tests/e2e.py
           python tests/provider_test.py
           python tests/telegram_test.py
+          python tests/permissions_test.py
+          python tests/memory_test.py
+          python tests/jobs_test.py
+          python tests/github_test.py
+          python tests/devtools_test.py
+          python tests/schedules_test.py
           python tests/browser_test.py

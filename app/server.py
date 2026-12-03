@@ -24,6 +24,7 @@ from . import (
     permissions,
     routes_extra,
     sandbox,
+    schedules,
     security,
     snapshots,
     telegram,
@@ -333,6 +334,65 @@ def apply_permission_preset(name: str) -> dict:
 def check_permission_route(payload: dict) -> dict:
     return permissions.explain(payload.get("tool") or "", payload.get("args") or {},
                                interactive=not payload.get("unattended"))
+
+
+@app.get("/api/schedules")
+def schedules_list() -> dict:
+    return {"tasks": schedules.list_all(), "stats": schedules.stats()}
+
+
+@app.post("/api/schedules")
+def schedules_create(payload: dict) -> dict:
+    try:
+        return schedules.create(
+            payload.get("name") or "", payload.get("prompt") or "", payload.get("kind") or "cron",
+            payload.get("cron") or "", payload.get("interval_minutes"), payload.get("run_at") or "",
+            payload.get("timezone") or "UTC", int(payload.get("max_retries") or 0),
+            int(payload.get("retry_delay_minutes") or 5), bool(payload.get("notify_on_success")),
+            payload.get("max_steps"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.patch("/api/schedules/{sid}")
+def schedules_update(sid: str, payload: dict) -> dict:
+    try:
+        return schedules.update(sid, **payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="no such task") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/schedules/{sid}/{action}")
+def schedules_action(sid: str, action: str) -> dict:
+    try:
+        if action == "pause":
+            return schedules.pause(sid)
+        if action == "resume":
+            return schedules.resume(sid)
+        if action == "run":
+            return schedules.run_now(sid)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="no such task") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    raise HTTPException(status_code=400, detail="action must be pause, resume or run")
+
+
+@app.get("/api/schedules/{sid}/history")
+def schedules_history(sid: str, limit: int = 20) -> list[dict]:
+    try:
+        return schedules.history(sid, min(limit, 100))
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="no such task") from exc
+
+
+@app.delete("/api/schedules/{sid}")
+def schedules_delete(sid: str) -> dict:
+    if not schedules.delete(sid):
+        raise HTTPException(status_code=404, detail="no such task")
+    return {"deleted": sid}
 
 
 @app.get("/api/runs")

@@ -428,5 +428,6 @@ from . import (  # noqa: E402,F401
     tools_jobs,
     tools_kimi,
     tools_policy,
+    tools_schedule,
     tools_v2,
 )
