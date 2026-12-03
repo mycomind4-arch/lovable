@@ -17,4 +17,7 @@ if [ ! -f .env ]; then
   echo "Created .env - add OPENAI_API_KEY (or point OPENAI_BASE_URL at Ollama)."
 fi
 
+# Browser tools drive a real Chromium. One-time download, instant when cached.
+python -m playwright install chromium >/dev/null 2>&1 || true
+
 exec python -m app

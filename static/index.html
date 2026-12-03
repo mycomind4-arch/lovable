@@ -76,6 +76,11 @@
   .approval button.yes { border-color: var(--accent); color: var(--accent); }
   .approval button.no { border-color: var(--danger); color: var(--danger); }
   .approval.done { opacity: .55; }
+  .notice { max-width: 780px; margin: 0 auto; width: 100%; font-size: 13px; color: var(--muted);
+            border-left: 2px solid var(--accent-dim); padding: 2px 0 2px 10px; }
+  .approval .reply { display: flex; gap: 8px; }
+  .approval .reply input { flex: 1; background: var(--panel-2); border: 1px solid var(--line);
+                           border-radius: 7px; padding: 6px 9px; color: var(--fg); font: inherit; }
   /* composer */
   .composer { padding: 12px 26px 20px; }
   .box { max-width: 780px; margin: 0 auto; border: 1px solid var(--line); border-radius: 14px;
@@ -290,6 +295,8 @@ async function send() {
         }
         else if (event === "tool_end") { if (pending) { finishTool(pending, data); pending = null; } }
         else if (event === "approval") { addApproval(data); }
+        else if (event === "notice") { addNotice(data.message); }
+        else if (event === "question") { addQuestion(data); }
         else if (event === "final") {
           if (!bubble) bubble = addMessage("agent", "");
           bubble.querySelector(".body").classList.remove("typing");
@@ -309,6 +316,37 @@ async function send() {
     const conv = (await api("/api/conversations")).find((c) => c.id === conversationId);
     if (conv) $("chatTitle").textContent = conv.title;
   }
+}
+
+function addNotice(message) {
+  const el = document.createElement("div");
+  el.className = "notice";
+  el.textContent = message;
+  $("log").appendChild(el);
+  scrollDown();
+}
+
+function addQuestion(data) {
+  const el = document.createElement("div");
+  el.className = "approval";
+  el.innerHTML = `<b>The agent is asking</b><code>${esc(data.question)}</code>
+    <div class="reply"><input type="text" placeholder="Type your answer" /><button class="yes">Send</button></div>`;
+  const input = el.querySelector("input");
+  const send = async () => {
+    el.classList.add("done");
+    el.querySelectorAll("button, input").forEach((n) => (n.disabled = true));
+    try {
+      await api(`/api/approvals/${data.id}`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ answer: input.value }),
+      });
+    } catch (err) { el.querySelector("code").textContent = err.message; }
+  };
+  el.querySelector("button").onclick = send;
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") send(); });
+  $("log").appendChild(el);
+  scrollIntoView && scrollDown();
+  input.focus();
 }
 
 function addApproval(data) {

@@ -19,7 +19,8 @@ CREATE TABLE IF NOT EXISTS approvals (
   args TEXT,
   status TEXT NOT NULL DEFAULT 'pending',
   created_at TEXT NOT NULL,
-  decided_at TEXT
+  decided_at TEXT,
+  answer TEXT
 )
 """
 
@@ -33,6 +34,10 @@ def _ensure() -> None:
     with _lock:
         if not _ensured:
             db.execute(SCHEMA)
+            try:  # databases created before answers existed
+                db.execute("ALTER TABLE approvals ADD COLUMN answer TEXT")
+            except Exception:  # noqa: BLE001 - column already there
+                pass
             _ensured = True
 
 
@@ -105,3 +110,46 @@ def request(tool_name: str, args: dict, conversation_id: str | None, emit, inter
     if status == "approved":
         return True, ""
     return False, f"ERROR: the user denied permission to run {tool_name}."
+
+
+def ask(question: str, conversation_id: str | None, emit, interactive: bool = True) -> str:
+    """Ask the user a question and block until they answer."""
+    if not interactive or not conversation_id:
+        return ("ERROR: nobody is available to answer that question. Make a sensible assumption, "
+                "say what you assumed, and carry on.")
+
+    _ensure()
+    aid = db.uid()
+    db.execute(
+        "INSERT INTO approvals (id, conversation_id, tool, args, status, created_at) VALUES (?,?,?,?,?,?)",
+        (aid, conversation_id, "ask_user", json.dumps({"question": question}), "pending", db.now()),
+    )
+    event = threading.Event()
+    with _lock:
+        _waiters[aid] = event
+
+    emit("question", {"id": aid, "question": question, "timeout": cfg.approval_timeout})
+    signalled = event.wait(cfg.approval_timeout)
+    with _lock:
+        _waiters.pop(aid, None)
+
+    row = get(aid)
+    if not signalled or not row or row["status"] != "answered":
+        decide(aid, False, status="expired")
+        return "ERROR: no answer arrived in time. Make a sensible assumption and say what you assumed."
+    return row.get("answer") or "(the user sent an empty answer)"
+
+
+def answer(aid: str, text: str) -> dict | None:
+    """Record a typed answer and wake the waiting question."""
+    _ensure()
+    if not get(aid):
+        return None
+    db.execute("UPDATE approvals SET status = 'answered', answer = ?, decided_at = ? WHERE id = ?",
+               (text, db.now(), aid))
+    event = None
+    with _lock:
+        event = _waiters.get(aid)
+    if event:
+        event.set()
+    return get(aid)

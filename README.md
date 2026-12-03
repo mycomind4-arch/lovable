@@ -4,7 +4,8 @@ A personal AI agent you run yourself. Same shape as Base44's Superagent: a chat 
 agent loop with a real tool registry, persistent memory, records, sub-agents and scheduled
 workflows, all on your machine, in one Python package.
 
-- **21 tools** the model can actually call: files, shell, web, memory, records, skills, workflows, delegation
+- **41 tools** the model can actually call: files, precise edits, shell, a persistent Python runner, web,
+  a real browser it drives, memory, records, skills, workflows, plans, delegation, publishing
 - **Streaming** answers and a live tool trace in the browser
 - **Persistent** conversations, memory and records in SQLite
 - **Scheduled work**: cron workflows wake the same agent with no one watching
@@ -14,6 +15,9 @@ workflows, all on your machine, in one Python package.
 - **Typed records**: JSON schemas per kind, validated on write
 - **Model router**: choose the model per conversation
 - **MCP servers**: mount any Model Context Protocol server's tools
+- **Browser automation**: Chromium via Playwright, driven by ref numbers, with screenshots
+- **Persistent Python**: one session, variables survive between calls
+- **Plan and messages**: a todo checklist per conversation, plus `notify_user` and blocking `ask_user`
 - **Any provider**: OpenAI, OpenRouter, Groq, vLLM, LM Studio or Ollama, anything OpenAI-compatible
 - **Runs with no key at all** in mock mode, so you can test the whole loop offline
 
@@ -58,14 +62,18 @@ are the reliable small ones.
 
 | Group | Tools |
 | --- | --- |
-| Files | `read_file` `write_file` `list_files` `grep` |
-| Machine | `run_shell` `current_time` |
-| Web | `web_search` `fetch_url` |
+| Files | `read_file` `write_file` `edit_file` `append_file` `list_files` `find_files` `grep` |
+| Machine | `run_shell` `python` `current_time` |
+| Web | `web_search` `fetch_url` `browser_navigate` `browser_view` `browser_click` `browser_type` `browser_press_key` `browser_scroll` `browser_console_exec` `browser_screenshot` `browser_close` |
 | Memory | `save_memory` `search_memory` |
 | Records | `entity_create` `entity_list` `entity_get` `entity_update` `entity_delete` `describe_entity` |
 | Skills | `list_skills` `use_skill` |
 | Workflows | `create_workflow` `list_workflows` `delete_workflow` |
 | Delegation | `delegate` (a sub-agent with the same tools, capped by `MAX_DEPTH`) |
+| Plan | `update_plan` `read_plan` |
+| Messaging | `notify_user` `ask_user` |
+| Publish | `publish_site` |
+| Media | `generate_image` |
 
 Every tool returns a string and never raises: failures come back as `ERROR: ...` so the model can
 recover instead of the run dying. All file and shell work is confined to `workspace/`.
@@ -141,6 +149,8 @@ Everything lives in `.env` (see `.env.example`).
 | `TAVILY_API_KEY` / `BRAVE_API_KEY` | empty | Better web search. |
 | `MODEL_OPTIONS` | `MODEL` | Models offered per conversation. |
 | `MCP_CONFIG` | `mcp.json` | MCP server config file. |
+| `PUBLIC_DIR` | `public` | Where `publish_site` puts sites. |
+| `IMAGE_MODEL` | `gpt-image-1` | Model used by `generate_image`. |
 | `HOST` / `PORT` | 127.0.0.1 / 8000 | Bind address. Keep it on localhost. |
 
 ## Adding a tool
@@ -166,6 +176,8 @@ prompt small while giving the agent procedures.
 ```bash
 python tests/e2e.py           # 32 checks, one walk through every route and capability
 python tests/smoke.py         # 35 checks: loop, tools, history, memory, workflows, approvals, hooks, UI
+python tests/tools_test.py    # 20 checks: edits, python session, plan, messaging, publish, images
+python tests/browser_test.py  # real Chromium against a local page: click, type, JS, screenshot
 python tests/provider_test.py # real provider path, incl. streamed tool-call deltas
 python tests/telegram_test.py # Telegram channel against a fake Bot API
 python tests/mcp_test.py      # MCP client against a local stdio server
@@ -224,6 +236,40 @@ cp mcp.example.json mcp.json
 Tools register as `mcp__<server>__<tool>` with the server's own input schema. A server that fails
 to start is reported under `mcp.errors` in `/api/health` instead of blocking startup, and
 `"disabled": true` skips one.
+
+## Browser
+
+The agent drives a real Chromium through Playwright, in its own thread so a tool call never
+blocks the chat:
+
+```text
+browser_navigate("https://news.ycombinator.com")
+browser_view()                      # text plus numbered interactive elements
+browser_click("3")                  # by ref, CSS selector, or visible text
+browser_type("#search", "python", submit=True)
+browser_console_exec("document.title")
+browser_screenshot("shots/hn.png")
+```
+
+`browser_view` tags every visible link, button and field with a ref number, which is what keeps
+the model from guessing selectors. Chromium downloads once:
+`python -m playwright install chromium`. Without it the tools return a clear error and everything
+else keeps working.
+
+## Python and plans
+
+`python` runs code in a persistent session, so imports and variables survive between calls. Use
+`print()` to see values; tracebacks come back as tool output.
+
+`update_plan` stores a numbered checklist per conversation and it is injected into the system
+prompt on every turn, the way Manus keeps `todo.md`. `notify_user` sends a short progress note
+without blocking. `ask_user` asks a question and blocks until the answer arrives, which is
+different from an approval: it returns text to the model, not a yes or no.
+
+## Publishing
+
+`publish_site("dist", "report")` copies a workspace directory into `public/report/` and serves it
+at `http://127.0.0.1:8000/p/report/`, so the agent can hand you a link to the thing it built.
 
 ## Ways it wakes
 

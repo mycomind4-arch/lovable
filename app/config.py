@@ -73,6 +73,10 @@ class Config:
             name.strip() for name in os.getenv("MODEL_OPTIONS", self.model).split(",") if name.strip()
         ]
 
+        # Published static sites are served from here.
+        self.public_dir = Path(os.getenv("PUBLIC_DIR", str(ROOT / "public"))).resolve()
+        self.image_model = os.getenv("IMAGE_MODEL", "gpt-image-1")
+
         # MCP servers to expose as tools.
         self.mcp_config = Path(os.getenv("MCP_CONFIG", str(ROOT / "mcp.json")))
 
@@ -93,7 +97,7 @@ class Config:
         self.brave_key = os.getenv("BRAVE_API_KEY", "").strip()
 
     def ensure_dirs(self) -> None:
-        for path in (self.workspace, self.data_dir):
+        for path in (self.workspace, self.data_dir, self.public_dir):
             path.mkdir(parents=True, exist_ok=True)
 
 

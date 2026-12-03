@@ -400,3 +400,8 @@ def delegate(task: str, ctx=None) -> str:
     if depth >= cfg.max_depth:
         return "ERROR: maximum sub-agent depth reached, do this inline instead"
     return run_task(task, depth=depth + 1)
+
+
+# Modules that register extra tools on import. Keep at the bottom: they import
+# this module for the decorator, so TOOLS and tool() must already exist.
+from . import browser_tools, tools_extra  # noqa: E402,F401

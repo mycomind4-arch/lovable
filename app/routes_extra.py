@@ -14,7 +14,10 @@ def list_approvals(status: str = "pending") -> list[dict]:
 
 @router.post("/api/approvals/{aid}")
 def decide_approval(aid: str, payload: dict) -> dict:
-    row = approvals.decide(aid, bool(payload.get("approved")))
+    if "answer" in payload:
+        row = approvals.answer(aid, str(payload.get("answer") or ""))
+    else:
+        row = approvals.decide(aid, bool(payload.get("approved")))
     if not row:
         raise HTTPException(status_code=404, detail="no such approval")
     return row

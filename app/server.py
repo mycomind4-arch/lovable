@@ -177,6 +177,21 @@ def skills() -> list[dict]:
     return [{"name": name, "description": desc} for name, desc in tools._skill_index()]
 
 
+@app.get("/p/{slug}/{filename:path}")
+def published(slug: str, filename: str = "") -> FileResponse:
+    base = (cfg.public_dir / slug).resolve()
+    if cfg.public_dir not in base.parents:
+        raise HTTPException(status_code=404, detail="not found")
+    target = (base / (filename or "index.html")).resolve()
+    if target != base and base not in target.parents:
+        raise HTTPException(status_code=404, detail="not found")
+    if target.is_dir():
+        target = target / "index.html"
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="not found")
+    return FileResponse(target)
+
+
 @app.get("/")
 def index() -> FileResponse:
     return FileResponse(STATIC / "index.html")

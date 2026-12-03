@@ -3,7 +3,7 @@
 import json
 import time
 
-from . import approvals, db, llm, models, tools
+from . import approvals, db, llm, models, plan as plan_store, tools
 from .config import cfg
 
 BASE_PROMPT = """You are {name}, a personal AI agent running on {owner}own machine.
@@ -33,11 +33,13 @@ What you remember about the user:
 {memory}"""
 
 
-def build_system_prompt() -> str:
+def build_system_prompt(conversation_id: str | None = None) -> str:
     memories = db.list_memories(40)
     memory_block = "\n".join(f"- [{m['kind']}] {m['content']}" for m in memories) or "(nothing saved yet)"
     skills = tools._skill_index()
     skill_block = "\n".join(f"- {name}: {desc}" for name, desc in skills) or "(none)"
+    current_plan = plan_store.get(conversation_id)
+    plan_block = (f"\nYour current plan for this conversation:\n{current_plan}\n" if current_plan else "")
     owner = f"{cfg.owner_name}'s " if cfg.owner_name else "the user's "
     return BASE_PROMPT.format(
         name=cfg.agent_name,
@@ -47,7 +49,7 @@ def build_system_prompt() -> str:
         persona=cfg.persona,
         skills=skill_block,
         memory=memory_block,
-    )
+    ) + plan_block
 
 
 def history(conversation_id: str) -> list[dict]:
@@ -99,7 +101,8 @@ def _execute(tool_calls: list, depth: int, conversation_id: str | None, emit, me
         emit("tool_start", {"name": name, "args": args})
         started = time.time()
         if result is None and allowed:
-            result = tools.run(name, args, {"depth": depth, "conversation_id": conversation_id})
+            result = tools.run(name, args, {"depth": depth, "conversation_id": conversation_id,
+                                            "emit": emit, "interactive": interactive})
         emit("tool_end", {"name": name, "ms": int((time.time() - started) * 1000),
                           "result": result[:1500]})
 
@@ -131,7 +134,7 @@ def _loop(messages: list[dict], depth: int, conversation_id: str | None, emit,
             _execute(tool_calls, depth, conversation_id, emit, messages, interactive)
             if conversation_id:
                 # The database is the single source of truth for a persisted chat.
-                messages = [{"role": "system", "content": build_system_prompt()}] + history(conversation_id)
+                messages = [{"role": "system", "content": build_system_prompt(conversation_id)}] + history(conversation_id)
             continue
 
         if conversation_id:
@@ -150,7 +153,7 @@ def run_agent(conversation_id: str, user_text: str, emit=lambda kind, data: None
               interactive: bool = True) -> str:
     db.maybe_set_title(conversation_id, user_text)
     db.add_message(conversation_id, "user", content=user_text)
-    messages = [{"role": "system", "content": build_system_prompt()}] + history(conversation_id)
+    messages = [{"role": "system", "content": build_system_prompt(conversation_id)}] + history(conversation_id)
     return _loop(messages, depth=0, conversation_id=conversation_id, emit=emit, interactive=interactive,
                  model=models.get(conversation_id))
 
