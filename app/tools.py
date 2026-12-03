@@ -422,6 +422,7 @@ def delegate(task: str, ctx=None) -> str:
 # this module for the decorator, so TOOLS and tool() must already exist.
 from . import (  # noqa: E402,F401
     browser_tools,
+    tools_devtools,
     tools_extra,
     tools_github,
     tools_jobs,
