@@ -14,7 +14,7 @@ workflows, all on your machine, in one Python package.
 ## Quickstart
 
 ```bash
-git clone <this-repo> lovable && cd lovable
+git clone https://github.com/mycomind4-arch/lovable.git && cd lovable
 cp .env.example .env          # add OPENAI_API_KEY
 ./run.sh                      # creates .venv, installs deps, serves http://127.0.0.1:8000
 ```
