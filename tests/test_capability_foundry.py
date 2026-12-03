@@ -31,8 +31,8 @@ def test_capability_proposal_and_inert_staging(tmp_path, monkeypatch):
     assert staged["validation"].startswith("Python AST syntax parse passed")
     stage_dir = Path(staged["staging_path"])
     assert stage_dir.is_dir()
-    assert (stage_dir / "_unsafe-name.py").is_file()
-    assert (stage_dir / "test__unsafe-name.py").is_file()
+    assert (stage_dir / "unsafe-name.py").is_file()
+    assert (stage_dir / "test_unsafe-name.py").is_file()
 
     invalid = tools.run("capability_stage", {
         "proposal_id": proposal["id"], "module_code": "def broken(:\n pass",
@@ -41,4 +41,4 @@ def test_capability_proposal_and_inert_staging(tmp_path, monkeypatch):
     listed = json.loads(tools.run("capability_list", {"status": "awaiting_owner_review"}, {}))
     assert len(listed) == 1
     inspected = json.loads(tools.run("capability_inspect", {"proposal_id": proposal["id"]}, {}))
-    assert inspected["staged_files"]["_unsafe-name.py"]["sha256"]
+    assert inspected["staged_files"]["unsafe-name.py"]["sha256"]
