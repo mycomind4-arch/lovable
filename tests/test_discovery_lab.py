@@ -58,3 +58,47 @@ def test_discovery_mission_hypothesis_experiment_and_promotion(tmp_path, monkeyp
         "mission_id": mission_id, "status": "completed",
     }, {}))
     assert updated["status"] == "completed"
+
+
+def test_discovery_review_panel_uses_read_only_agents(tmp_path, monkeypatch):
+    from app import agent, db, tools
+    from app.config import cfg
+
+    monkeypatch.setattr(cfg, "data_dir", tmp_path / "data")
+    monkeypatch.setattr(cfg, "db_path", tmp_path / "data" / "agent.db")
+    monkeypatch.setattr(cfg, "workspace", tmp_path / "workspace")
+    db._conn = None
+    db.init_db()
+
+    mission = db.entity_create("discovery_mission", {
+        "title": "Review test", "question": "Does the claim hold?",
+        "status": "active",
+    })
+    hypothesis = db.entity_create("discovery_hypothesis", {
+        "mission_id": mission["id"], "claim": "Claim under review",
+        "falsification_test": "A test that could disprove it",
+        "status": "untested",
+    })
+
+    calls = []
+
+    def fake_run_task(task, depth=1, allowed=None):
+        calls.append({"task": task, "depth": depth, "allowed": allowed})
+        return "Assessment: test report. Evidence needed: independent replication."
+
+    monkeypatch.setattr(agent, "run_task", fake_run_task)
+    result = json.loads(tools.run("discovery_convene_review", {
+        "hypothesis_id": hypothesis["id"], "context": "Synthetic test context",
+    }, {}))
+
+    assert len(calls) == 3
+    assert {row["role"] for row in result["reviews"]} == {
+        "advocate", "skeptic", "experiment_designer",
+    }
+    assert all(call["depth"] == 1 for call in calls)
+    assert all(call["allowed"] == tools.read_only_names() for call in calls)
+    assert all(row["status"] == "completed" for row in result["reviews"])
+    stored = json.loads(tools.run("discovery_list_reviews", {
+        "hypothesis_id": hypothesis["id"],
+    }, {}))
+    assert len(stored) == 3
