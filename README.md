@@ -69,6 +69,25 @@ Every defect from the audit is fixed, with a regression test in
 | The shared Python session could interleave two concurrent turns | A per-session lock |
 | No retry on provider 429/5xx, no token or cost accounting | Retries with backoff; usage and cost recorded per call and shown in the UI |
 
+## Discovery Lab
+
+The Discovery Lab gives the agent a persistent, evidence-oriented research loop.
+It can create long-running missions, record falsifiable hypotheses, log
+experiments with supporting or contradictory outcomes, review a mission board,
+and promote bounded findings into the local BM25 knowledge base.
+
+- `discovery_create_mission` defines the question, success criteria and constraints.
+- `discovery_record_hypothesis` requires a falsification test and records confidence.
+- `discovery_record_experiment` records method, observed result, evidence and outcome.
+- `discovery_board` retrieves the complete mission history.
+- `discovery_promote_finding` preserves findings together with evidence and limitations.
+- `discovery_update_mission` pauses, resumes, completes or archives a mission.
+
+The lab records work; it does not pretend that a proposed experiment has been
+run. Keep claims, observations and interpretations distinct. External spending,
+publishing, machine-wide changes and permission changes remain subject to the
+existing approval system.
+
 ## How it works
 
 ```
