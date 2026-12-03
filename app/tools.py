@@ -423,6 +423,7 @@ def delegate(task: str, ctx=None) -> str:
 from . import (  # noqa: E402,F401
     browser_tools,
     tools_devtools,
+    tools_discovery,
     tools_extra,
     tools_github,
     tools_jobs,
@@ -430,5 +431,4 @@ from . import (  # noqa: E402,F401
     tools_policy,
     tools_schedule,
     tools_v2,
-    tools_discovery,
 )
