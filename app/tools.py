@@ -430,4 +430,5 @@ from . import (  # noqa: E402,F401
     tools_policy,
     tools_schedule,
     tools_v2,
+    tools_discovery,
 )
