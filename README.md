@@ -408,3 +408,22 @@ can reach the port can use the agent's shell.
   fuzzy semantic recall.
 - Generated apps are files. There is no hosted database or auth layer for them.
 - No visual point-and-edit UI, no in-browser runtime, no prompt enhancer.
+
+
+## Capability Foundry
+
+Capability Foundry turns a missing ability into a tracked engineering proposal.
+The agent can describe a capability, stage its Python module and tests, and
+inspect the resulting review package. Staged Python files are parsed with
+`ast.parse` for syntax only. They are stored as inert text under
+`DATA_DIR/capability_staging/<proposal-id>/`; they are never imported or run.
+
+A staged proposal moves to `awaiting_owner_review`. It is **not installed**.
+The owner must inspect the source and tests, run them in an appropriate isolated
+environment, review permissions and dependencies, and manually integrate the
+code. Capability Foundry deliberately has no self-approval, self-install or
+generated-code execution tool.
+
+- `capability_propose` records the problem, intended behavior and acceptance criteria.
+- `capability_stage` stores source and optional tests with SHA-256 hashes and syntax-checks Python.
+- `capability_list` and `capability_inspect` track and inspect proposals.
