@@ -209,30 +209,60 @@ def http_request(method: str, url: str, headers: dict | None = None, body: str |
 
 # -------------------------------------------------------------- memory tools
 
-@tool("save_memory", "Save a durable fact, preference, instruction or decision about the user.",
+@tool("save_memory",
+      "Save a durable fact, preference, instruction or decision so it is remembered in every future "
+      "conversation. Saving something already known updates it instead of duplicating it. "
+      "Pass `replaces` with an id to correct an older memory.",
       {"content": {"type": "string"},
-       "kind": {"type": "string", "enum": ["fact", "preference", "instruction", "decision"]}},
+       "kind": {"type": "string", "enum": ["fact", "preference", "instruction", "decision"]},
+       "category": {"type": "string", "description": "Short topic, e.g. work, family, project-x."},
+       "importance": {"type": "integer", "description": "1 (trivia) to 5 (never forget). Default 3."},
+       "pinned": {"type": "boolean", "description": "Always include in context."},
+       "replaces": {"type": "string", "description": "Id of an outdated memory this corrects."}},
       ["content"], risk="low", category="memory")
-def save_memory(content: str, kind: str = "fact", ctx=None) -> str:
-    row = db.save_memory(content, kind)
-    return f"Saved memory {row['id']}: {content[:160]}"
+def save_memory(content: str, kind: str = "fact", category: str = "", importance: int = 3,
+                pinned: bool = False, replaces: str = "", ctx=None) -> str:
+    from . import memory
+    try:
+        result = memory.remember(content, kind, category, importance, pinned, source="agent",
+                                 conversation_id=(ctx or {}).get("conversation_id"),
+                                 replaces=replaces or None)
+    except ValueError as exc:
+        return f"ERROR: {exc}"
+    row = result["memory"]
+    return f"{result['action'].capitalize()} memory {row['id']}: {row['content'][:160]}"
 
 
-@tool("search_memory", "Search saved memories by keyword.",
-      {"query": {"type": "string"}}, ["query"], risk="low", category="memory")
-def search_memory(query: str, ctx=None) -> str:
-    needle = query.lower()
-    rows = [m for m in db.list_memories(400) if needle in m["content"].lower()]
+@tool("search_memory",
+      "Find saved memories relevant to a query, best match first. Includes summaries of past conversations.",
+      {"query": {"type": "string"},
+       "kind": {"type": "string", "enum": ["fact", "preference", "instruction", "decision", "episode"]}},
+      ["query"], risk="low", category="memory")
+def search_memory(query: str, kind: str = "", ctx=None) -> str:
+    from . import memory
+    rows = memory.recall(query, limit=15, kinds=[kind] if kind else None, touch=True)
     if not rows:
         return "no matching memories"
-    return "\n".join(f"[{m['kind']}] {m['content']}" for m in rows[:20])
+    return "\n".join(f"{m['id']} [{m['kind']}{'/' + m['category'] if m.get('category') else ''}"
+                     f"{' pinned' if m.get('pinned') else ''}] {m['content']}" for m in rows)
+
+
+@tool("update_memory", "Edit a saved memory: its wording, category, importance, or whether it is pinned.",
+      {"id": {"type": "string"}, "content": {"type": "string"}, "category": {"type": "string"},
+       "importance": {"type": "integer"}, "pinned": {"type": "boolean"}},
+      ["id"], risk="medium", category="memory")
+def update_memory(id: str, content: str | None = None, category: str | None = None,  # noqa: A002
+                  importance: int | None = None, pinned: bool | None = None, ctx=None) -> str:
+    from . import memory
+    row = memory.update(id, content=content, category=category, importance=importance, pinned=pinned)
+    return f"updated {id}: {row['content'][:160]}" if row else f"ERROR: no memory {id}"
 
 
 @tool("forget_memory", "Delete one saved memory by id.",
       {"id": {"type": "string"}}, ["id"], risk="medium", category="memory")
 def forget_memory(id: str, ctx=None) -> str:  # noqa: A002
-    db.delete_memory(id)
-    return f"forgot {id}"
+    from . import memory
+    return f"forgot {id}" if memory.forget(id) else f"ERROR: no memory {id}"
 
 
 @tool("current_time", "Current UTC date and time.", {}, risk="low", category="machine")

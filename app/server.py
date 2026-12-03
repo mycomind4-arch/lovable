@@ -18,6 +18,7 @@ from . import (
     hooks,
     knowledge,
     mcp,
+    memory,
     models,
     permissions,
     routes_extra,
@@ -190,8 +191,15 @@ async def chat(payload: dict) -> StreamingResponse:
 # ---------------------------------------------------------------- memory, etc.
 
 @app.get("/api/memories")
-def memories() -> list[dict]:
-    return db.list_memories()
+def memories(q: str = "", kind: str = "", limit: int = 200) -> list[dict]:
+    if q.strip():
+        return memory.recall(q, limit=min(limit, 30), kinds=[kind] if kind else None)
+    return memory.list_all(kinds=[kind] if kind else None, limit=limit)
+
+
+@app.get("/api/memories/stats")
+def memory_stats() -> dict:
+    return memory.stats()
 
 
 @app.post("/api/memories")
@@ -199,12 +207,25 @@ def add_memory(payload: dict) -> dict:
     content = (payload.get("content") or "").strip()
     if not content:
         raise HTTPException(status_code=400, detail="content is required")
-    return db.save_memory(content, payload.get("kind") or "fact")
+    result = memory.remember(content, payload.get("kind") or "fact", payload.get("category") or "",
+                             int(payload.get("importance") or 3), bool(payload.get("pinned")),
+                             source="user", replaces=payload.get("replaces") or None)
+    return {**result["memory"], "action": result["action"]}
+
+
+@app.patch("/api/memories/{mid}")
+def edit_memory(mid: str, payload: dict) -> dict:
+    row = memory.update(mid, content=payload.get("content"), category=payload.get("category"),
+                        importance=payload.get("importance"), pinned=payload.get("pinned"))
+    if not row:
+        raise HTTPException(status_code=404, detail="no such memory")
+    return row
 
 
 @app.delete("/api/memories/{mid}")
 def remove_memory(mid: str) -> dict:
-    db.delete_memory(mid)
+    if not memory.forget(mid):
+        raise HTTPException(status_code=404, detail="no such memory")
     return {"deleted": mid}
 
 

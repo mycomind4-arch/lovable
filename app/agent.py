@@ -3,7 +3,7 @@
 import json
 import time
 
-from . import approvals, db, llm, models, permissions, slash, snapshots, tools
+from . import approvals, db, llm, memory, models, permissions, slash, snapshots, tools
 from . import plan as plan_store
 from .config import cfg
 
@@ -21,7 +21,7 @@ How to work:
 - Never invent data, file contents, URLs or results. If a tool fails, say what failed and try
   a different route before giving up.
 - Load a skill with `use_skill` before following its instructions.
-- Save durable facts and preferences about the user with `save_memory`.
+- Save durable facts, preferences and standing instructions with `save_memory` (it updates duplicates; pass `replaces` to correct one). Use `search_memory` to recall earlier work, including past conversations.
 - For anything multi-step, keep the plan current with `update_plan`.
 
 Operating mode: {mode}
@@ -56,11 +56,32 @@ def _agents_file_text() -> str:
     return "(none yet; `/init` creates one)"
 
 
-def build_system_prompt(conversation_id: str | None = None) -> str:
+def _current_topic(conversation_id: str | None, topic: str | None) -> str:
+    """What the user is asking about right now, used to pick relevant memories."""
+    if topic:
+        return topic
+    if not conversation_id:
+        return ""
+    row = db.query_one("SELECT content FROM messages WHERE conversation_id = ? AND role = 'user' "
+                       "ORDER BY rowid DESC LIMIT 1", (conversation_id,))
+    return (row or {}).get("content") or ""
+
+
+def _memory_block(query: str) -> str:
+    rows = memory.for_prompt(query, limit=14)
+    if not rows:
+        return "(nothing saved yet)"
+    lines = []
+    for m in rows:
+        tag = m["kind"] + (f"/{m['category']}" if m.get("category") else "")
+        lines.append(f"- [{tag}{', pinned' if m.get('pinned') else ''}] {m['content']} (id {m['id']})")
+    return "\n".join(lines)
+
+
+def build_system_prompt(conversation_id: str | None = None, topic: str | None = None) -> str:
     from . import sandbox
 
-    memories = db.list_memories(40)
-    memory_block = "\n".join(f"- [{m['kind']}] {m['content']}" for m in memories) or "(nothing saved yet)"
+    memory_block = _memory_block(_current_topic(conversation_id, topic))
     skills = tools._skill_index()
     skill_block = "\n".join(f"- {name}: {desc}" for name, desc in skills) or "(none)"
     current_plan = plan_store.get(conversation_id)
@@ -234,6 +255,7 @@ def _loop(messages: list[dict], depth: int, conversation_id: str | None, emit,
 
         if conversation_id:
             db.add_message(conversation_id, "assistant", content=text or "")
+            _remember_episode(conversation_id)
         emit("final", {"text": text or ""})
         return text or ""
 
@@ -242,6 +264,18 @@ def _loop(messages: list[dict], depth: int, conversation_id: str | None, emit,
         db.add_message(conversation_id, "assistant", content=note)
     emit("final", {"text": note})
     return note
+
+
+def _remember_episode(conversation_id: str) -> None:
+    """Keep a one-line digest of this conversation so future chats can recall it.
+
+    A failure here must never cost the user their answer.
+    """
+    try:
+        memory.record_episode(conversation_id)
+        memory.prune_episodes()
+    except Exception as exc:  # noqa: BLE001
+        db.audit("memory.episode_failed", f"{type(exc).__name__}: {exc}")
 
 
 def run_agent(conversation_id: str, user_text: str, emit=lambda kind, data: None,
@@ -264,7 +298,7 @@ def run_agent(conversation_id: str, user_text: str, emit=lambda kind, data: None
 def run_task(task: str, depth: int = 1, allowed: set[str] | None = None) -> str:
     """Sub-agent run: same tools, no persistence, returns only the final text."""
     messages = [
-        {"role": "system", "content": build_system_prompt()},
+        {"role": "system", "content": build_system_prompt(topic=task)},
         {"role": "user", "content": task},
     ]
     return _loop(messages, depth=depth, conversation_id=None, emit=lambda kind, data: None,

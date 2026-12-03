@@ -269,18 +269,19 @@ def maybe_set_title(conversation_id: str, first_user_text: str) -> None:
 # ---------------------------------------------------------------------- memory
 
 def save_memory(content: str, kind: str = "fact") -> dict:
-    mid = uid()
-    execute("INSERT INTO memories (id, kind, content, created_at) VALUES (?,?,?,?)",
-            (mid, kind, content.strip(), now()))
-    return {"id": mid, "kind": kind, "content": content.strip(), "created_at": now()}
+    """Compatibility wrapper: the structured store lives in `app.memory`."""
+    from . import memory
+    return memory.remember(content, kind)["memory"]
 
 
 def list_memories(limit: int = 200) -> list[dict]:
-    return query("SELECT * FROM memories ORDER BY created_at DESC LIMIT ?", (limit,))
+    from . import memory
+    return memory.list_all(limit=limit)
 
 
 def delete_memory(mid: str) -> None:
-    execute("DELETE FROM memories WHERE id = ?", (mid,))
+    from . import memory
+    memory.forget(mid)
 
 
 # -------------------------------------------------------------------- entities
