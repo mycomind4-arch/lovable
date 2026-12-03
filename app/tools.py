@@ -425,6 +425,7 @@ from . import (  # noqa: E402,F401
     tools_capabilities,
     tools_devtools,
     tools_discovery,
+    tools_evolution,
     tools_extra,
     tools_github,
     tools_jobs,
