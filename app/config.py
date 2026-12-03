@@ -83,6 +83,8 @@ class Config:
         self.max_steps = _int("MAX_STEPS", 24)
         self.max_depth = _int("MAX_DEPTH", 2)
         self.max_history = _int("MAX_HISTORY", 60)
+        self.jobs_max_concurrent = _int("JOBS_MAX_CONCURRENT", 3)
+        self.jobs_max_steps = _int("JOBS_MAX_STEPS", 60)
         self.shell_enabled = _bool("SHELL_ENABLED", True)
         self.shell_timeout = _int("SHELL_TIMEOUT", 120)
 

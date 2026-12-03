@@ -139,10 +139,12 @@ def history(conversation_id: str) -> list[dict]:
 
 def _execute(tool_calls: list, depth: int, conversation_id: str | None, emit, messages: list[dict],
              interactive: bool = True, permitted: set[str] | None = None,
-             turn: dict | None = None) -> None:
+             turn: dict | None = None, should_stop=None) -> None:
     """Run each tool call, append the tool message to `messages`, persist it."""
     turn = turn if turn is not None else {}
     for call in tool_calls:
+        if should_stop and should_stop():
+            raise Cancelled()
         fn = call.get("function") or {}
         name = fn.get("name") or "unknown"
         raw = fn.get("arguments") or "{}"
@@ -223,14 +225,23 @@ def _permitted_for_mode(permitted: set[str] | None) -> set[str] | None:
     return allowed if permitted is None else (permitted & allowed)
 
 
+class Cancelled(Exception):
+    """Raised inside a run when its owner asked it to stop."""
+
+
 def _loop(messages: list[dict], depth: int, conversation_id: str | None, emit,
           interactive: bool = True, model: str | None = None,
-          permitted: set[str] | None = None) -> str:
+          permitted: set[str] | None = None, should_stop=None, max_steps: int | None = None) -> str:
     turn: dict = {}
     active_model = model or models.get(conversation_id)
     permitted = _permitted_for_mode(permitted)
+    step_budget = max_steps or cfg.max_steps
 
-    for _ in range(cfg.max_steps):
+    for _ in range(step_budget):
+        # Cooperative cancellation: checked between model calls and between tool batches,
+        # so a stop request takes effect at the next safe point, never mid-write.
+        if should_stop and should_stop():
+            raise Cancelled()
         text, tool_calls, usage = llm.complete(
             messages,
             tools.schemas(permitted),
@@ -247,7 +258,8 @@ def _loop(messages: list[dict], depth: int, conversation_id: str | None, emit,
             messages.append({"role": "assistant", "content": text or "", "tool_calls": tool_calls})
             if conversation_id:
                 db.add_message(conversation_id, "assistant", content=text or "", tool_calls=tool_calls)
-            _execute(tool_calls, depth, conversation_id, emit, messages, interactive, permitted, turn)
+            _execute(tool_calls, depth, conversation_id, emit, messages, interactive, permitted, turn,
+                     should_stop)
             if conversation_id:
                 # The database is the single source of truth for a persisted chat.
                 messages = [{"role": "system", "content": build_system_prompt(conversation_id)}] + history(conversation_id)
@@ -259,7 +271,7 @@ def _loop(messages: list[dict], depth: int, conversation_id: str | None, emit,
         emit("final", {"text": text or ""})
         return text or ""
 
-    note = f"Stopped after {cfg.max_steps} steps without a final answer."
+    note = f"Stopped after {step_budget} steps without a final answer."
     if conversation_id:
         db.add_message(conversation_id, "assistant", content=note)
     emit("final", {"text": note})
@@ -279,7 +291,7 @@ def _remember_episode(conversation_id: str) -> None:
 
 
 def run_agent(conversation_id: str, user_text: str, emit=lambda kind, data: None,
-              interactive: bool = True) -> str:
+              interactive: bool = True, should_stop=None, max_steps: int | None = None) -> str:
     db.maybe_set_title(conversation_id, user_text)
 
     handled, reply = slash.handle(user_text, conversation_id)
@@ -292,7 +304,8 @@ def run_agent(conversation_id: str, user_text: str, emit=lambda kind, data: None
 
     db.add_message(conversation_id, "user", content=user_text)
     messages = [{"role": "system", "content": build_system_prompt(conversation_id)}] + history(conversation_id)
-    return _loop(messages, depth=0, conversation_id=conversation_id, emit=emit, interactive=interactive)
+    return _loop(messages, depth=0, conversation_id=conversation_id, emit=emit, interactive=interactive,
+                 should_stop=should_stop, max_steps=max_steps)
 
 
 def run_task(task: str, depth: int = 1, allowed: set[str] | None = None) -> str:

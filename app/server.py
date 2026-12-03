@@ -16,6 +16,7 @@ from . import (
     agent,
     db,
     hooks,
+    jobs,
     knowledge,
     mcp,
     memory,
@@ -80,6 +81,7 @@ def _startup() -> None:
     stored_mode = db.get_setting("mode")
     if stored_mode in ("auto", "ask", "plan"):
         cfg.mode = stored_mode
+    jobs.recover()
     sched.start()
     telegram.start()
     MCP_STATS = mcp.start()
@@ -255,6 +257,45 @@ def remove_workflow(wid: str) -> dict:
     db.delete_workflow(wid)
     sched.reload_jobs()
     return {"deleted": wid}
+
+
+@app.get("/api/jobs")
+def jobs_list(status: str = "") -> dict:
+    return {"jobs": jobs.list_jobs(status or None), "stats": jobs.stats()}
+
+
+@app.post("/api/jobs")
+def jobs_start(payload: dict) -> dict:
+    try:
+        return jobs.start(payload.get("goal") or "", payload.get("conversation_id"), payload.get("max_steps"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/jobs/{jid}")
+def jobs_get(jid: str) -> dict:
+    job = jobs.get(jid)
+    if not job:
+        raise HTTPException(status_code=404, detail="no such job")
+    return {**job, "recent": jobs.transcript(jid)}
+
+
+@app.post("/api/jobs/{jid}/cancel")
+def jobs_cancel(jid: str) -> dict:
+    try:
+        return jobs.cancel(jid)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="no such job") from exc
+
+
+@app.get("/api/inbox")
+def inbox_list(unread: bool = False) -> list[dict]:
+    return jobs.inbox(unread_only=unread)
+
+
+@app.post("/api/inbox/read")
+def inbox_read(payload: dict | None = None) -> dict:
+    return {"marked": jobs.mark_read((payload or {}).get("id"))}
 
 
 @app.get("/api/permissions")
