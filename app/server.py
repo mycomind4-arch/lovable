@@ -1,37 +1,90 @@
-"""HTTP surface: chat over SSE, conversations, memory, workflows, skills."""
+"""HTTP surface: chat over SSE, files, terminal, checkpoints, knowledge,
+documents, admin, webhooks and the UI."""
 
 import asyncio
 import json
+import os
 import queue
 import threading
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import agent, db, mcp, models, routes_extra, telegram, tools
+from . import (
+    admin,
+    agent,
+    db,
+    hooks,
+    knowledge,
+    mcp,
+    models,
+    routes_extra,
+    sandbox,
+    security,
+    snapshots,
+    telegram,
+    tools,
+)
+from . import plan as plan_store
 from . import scheduler as sched
 from .config import ROOT, cfg
 
 app = FastAPI(title=f"{cfg.agent_name} (local)", docs_url="/api/docs")
 app.include_router(routes_extra.router)
+app.include_router(admin.router)
 MCP_STATS: dict = {}
 db.init_db()
 
 STATIC = ROOT / "static"
+PUBLIC_PREFIXES = ("/static", "/p/", "/api/hooks", "/api/health", "/favicon.ico")
 
 
 def sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
 
 
+# ------------------------------------------------------------------ middleware
+
+@app.middleware("http")
+async def guard(request: Request, call_next):
+    path = request.url.path
+    host = request.headers.get("host", "")
+    if not security.check_host(host):
+        return JSONResponse({"detail": "host not allowed"}, status_code=400)
+
+    actor = security.actor_from(request)
+    request.state.actor = actor
+
+    is_public = path == "/" or path.startswith(PUBLIC_PREFIXES)
+    if not is_public and security.auth_required() and actor is None:
+        return JSONResponse({"detail": "authentication required"}, status_code=401)
+
+    if request.method in ("POST", "PUT", "PATCH", "DELETE") and not path.startswith("/api/hooks"):
+        key = (actor or {}).get("name") or (request.client.host if request.client else "unknown")
+        allowed, remaining = security.limiter.allow(key)
+        if not allowed:
+            return JSONResponse({"detail": "rate limit exceeded"}, status_code=429,
+                                headers={"Retry-After": "60"})
+        if cfg.audit_enabled and path != "/api/chat":
+            db.audit(f"{request.method} {path}", actor=key)
+
+    return await call_next(request)
+
+
 @app.on_event("startup")
 def _startup() -> None:
     global MCP_STATS
+    stored_mode = db.get_setting("mode")
+    if stored_mode in ("auto", "ask", "plan"):
+        cfg.mode = stored_mode
     sched.start()
     telegram.start()
     MCP_STATS = mcp.start()
+    db.audit("server.start", f"mode={cfg.mode} tools={len(tools.TOOLS)}")
 
+
+# ---------------------------------------------------------------------- health
 
 @app.get("/api/health")
 def health() -> dict:
@@ -39,19 +92,27 @@ def health() -> dict:
         "ok": True,
         "agent": cfg.agent_name,
         "model": cfg.model,
+        "provider": cfg.provider,
         "base_url": cfg.base_url,
         "mock": cfg.mock,
         "stream": cfg.stream,
         "tools": len(tools.TOOLS),
         "workspace": str(cfg.workspace),
         "shell_enabled": cfg.shell_enabled,
+        "sandbox": sandbox.status(),
+        "mode": cfg.mode,
         "scheduler_running": sched.scheduler.running,
         "telegram": bool(cfg.telegram_token),
         "require_approval": sorted(cfg.require_approval),
+        "gated_risks": sorted(cfg.gated_risks),
         "model_options": models.options(),
         "mcp": MCP_STATS,
+        "auth": security.describe_auth(),
+        "snapshots": cfg.snapshots_enabled,
     }
 
+
+# --------------------------------------------------------------- conversations
 
 @app.get("/api/conversations")
 def conversations() -> list[dict]:
@@ -78,6 +139,11 @@ def messages(cid: str) -> list[dict]:
     if not db.get_conversation(cid):
         raise HTTPException(status_code=404, detail="conversation not found")
     return db.list_messages(cid)
+
+
+@app.get("/api/conversations/{cid}/plan")
+def conversation_plan(cid: str) -> dict:
+    return {"conversation_id": cid, "content": plan_store.get(cid) or ""}
 
 
 @app.post("/api/chat")
@@ -119,6 +185,8 @@ async def chat(payload: dict) -> StreamingResponse:
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
 
+
+# ---------------------------------------------------------------- memory, etc.
 
 @app.get("/api/memories")
 def memories() -> list[dict]:
@@ -177,6 +245,164 @@ def skills() -> list[dict]:
     return [{"name": name, "description": desc} for name, desc in tools._skill_index()]
 
 
+@app.get("/api/tools")
+def tool_list() -> list[dict]:
+    return tools.catalogue()
+
+
+# --------------------------------------------------------------------- files
+
+@app.get("/api/files")
+def file_tree(path: str = ".") -> dict:
+    root = tools._safe_path(path)
+    if not root.is_dir():
+        raise HTTPException(status_code=404, detail="not a directory")
+    entries = []
+    for name in sorted(os.listdir(root))[:500]:
+        full = root / name
+        if name in {".git", "node_modules", "__pycache__", ".venv"}:
+            continue
+        try:
+            stat = full.stat()
+        except OSError:
+            continue
+        entries.append({
+            "name": name,
+            "path": str(full.relative_to(cfg.workspace)),
+            "dir": full.is_dir(),
+            "size": 0 if full.is_dir() else stat.st_size,
+            "modified": int(stat.st_mtime),
+        })
+    return {"path": path, "entries": entries}
+
+
+@app.get("/api/files/content")
+def file_content(path: str) -> dict:
+    target = tools._safe_path(path)
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="no such file")
+    if target.stat().st_size > 2_000_000:
+        raise HTTPException(status_code=413, detail="file is too large to open here")
+    try:
+        text = target.read_text()
+    except UnicodeDecodeError as exc:
+        raise HTTPException(status_code=415, detail="file is not text") from exc
+    return {"path": path, "content": text, "size": target.stat().st_size}
+
+
+@app.put("/api/files/content")
+def save_file(payload: dict) -> dict:
+    path = (payload.get("path") or "").strip()
+    if not path:
+        raise HTTPException(status_code=400, detail="path is required")
+    target = tools._safe_path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(payload.get("content") or "")
+    db.audit("file.write", path)
+    return {"saved": path, "size": target.stat().st_size}
+
+
+@app.post("/api/terminal")
+def terminal(payload: dict) -> dict:
+    command = (payload.get("command") or "").strip()
+    if not command:
+        raise HTTPException(status_code=400, detail="command is required")
+    if not cfg.shell_enabled:
+        raise HTTPException(status_code=403, detail="shell is disabled")
+    proc, confined, error = sandbox.run(command, str(cfg.workspace),
+                                        int(payload.get("timeout") or cfg.shell_timeout))
+    if proc is None:
+        return {"exit": -1, "output": error, "confined": confined}
+    db.audit("terminal.run", command[:400])
+    output = (proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")
+    return {"exit": proc.returncode, "output": output[-20000:], "confined": confined}
+
+
+@app.post("/api/upload")
+async def upload(request: Request) -> dict:
+    form = await request.form()
+    upload_file = form.get("file")
+    if upload_file is None:
+        raise HTTPException(status_code=400, detail="file is required")
+    name = os.path.basename(getattr(upload_file, "filename", "") or "upload.bin")
+    target = tools._safe_path(f"uploads/{name}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    data = await upload_file.read()
+    target.write_bytes(data)
+    db.audit("file.upload", f"{name} ({len(data)} bytes)")
+    return {"path": str(target.relative_to(cfg.workspace)), "bytes": len(data)}
+
+
+# ---------------------------------------------------------------- checkpoints
+
+@app.get("/api/snapshots")
+def list_snapshots(conversation_id: str | None = None) -> list[dict]:
+    return snapshots.list_snapshots(limit=50, conversation_id=conversation_id)
+
+
+@app.post("/api/snapshots")
+def make_snapshot(payload: dict | None = None) -> dict:
+    payload = payload or {}
+    try:
+        return snapshots.create(payload.get("label") or "manual checkpoint",
+                                payload.get("conversation_id"))
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/snapshots/{sid}/restore")
+def restore_snapshot(sid: str) -> dict:
+    try:
+        row = snapshots.restore(sid)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"restored": row["id"], "label": row["label"]}
+
+
+@app.get("/api/snapshots/{sid}/diff")
+def snapshot_diff(sid: str) -> dict:
+    try:
+        return snapshots.diff(sid)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+# ------------------------------------------------------------------ knowledge
+
+@app.get("/api/kb")
+def kb_documents() -> dict:
+    return {"documents": knowledge.documents(), "stats": knowledge.stats()}
+
+
+@app.post("/api/kb")
+def kb_add(payload: dict) -> dict:
+    title = (payload.get("title") or "").strip()
+    text = payload.get("text") or ""
+    path = (payload.get("path") or "").strip()
+    if path:
+        result = knowledge.add_file(tools._safe_path(path), title or None)
+    elif text:
+        result = knowledge.add(title or "untitled", text, payload.get("source") or "manual")
+    else:
+        raise HTTPException(status_code=400, detail="text or path is required")
+    if "error" in result:
+        raise HTTPException(status_code=400, detail=result["error"])
+    return result
+
+
+@app.get("/api/kb/search")
+def kb_search(q: str, limit: int = 5) -> dict:
+    return {"query": q, "results": knowledge.search(q, limit)}
+
+
+@app.delete("/api/kb/{doc_id}")
+def kb_delete(doc_id: str) -> dict:
+    knowledge.remove(doc_id)
+    return {"deleted": doc_id}
+
+
+# ------------------------------------------------------------------ published
+
 @app.get("/p/{slug}/{filename:path}")
 def published(slug: str, filename: str = "") -> FileResponse:
     base = (cfg.public_dir / slug).resolve()
@@ -198,3 +424,6 @@ def index() -> FileResponse:
 
 
 app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
+
+
+__all__ = ["app", "hooks"]

@@ -1,14 +1,15 @@
 """Human-in-the-loop approval for risky tools.
 
-The agent loop calls `request()` before running a tool listed in
-REQUIRE_APPROVAL and blocks until the user answers, the timeout passes, or the
-run has nobody watching it.
+Gating is by risk level as well as by name, so a newly registered tool that can
+run code or delete data is covered without anyone remembering to add it to a
+list. The agent loop calls `request()` before running a gated tool and blocks
+until the user answers, the timeout passes, or the run has nobody watching it.
 """
 
 import json
 import threading
 
-from . import db
+from . import db, tools
 from .config import cfg
 
 SCHEMA = """
@@ -42,7 +43,26 @@ def _ensure() -> None:
 
 
 def needs_approval(tool_name: str) -> bool:
-    return tool_name in cfg.require_approval
+    if tool_name in cfg.approval_allow:
+        return False
+    if tool_name in cfg.require_approval:
+        return True
+    return tools.risk_of(tool_name) in cfg.gated_risks
+
+
+def blocked_by_plan(tool_name: str) -> bool:
+    return cfg.mode == "plan" and tools.is_mutating(tool_name)
+
+
+def gate(tool_name: str) -> dict:
+    """Describe how a tool is gated, for the UI and the health endpoint."""
+    return {
+        "tool": tool_name,
+        "risk": tools.risk_of(tool_name),
+        "approval": needs_approval(tool_name),
+        "plan_blocked": blocked_by_plan(tool_name),
+        "mode": cfg.mode,
+    }
 
 
 def get(aid: str) -> dict | None:
@@ -73,6 +93,7 @@ def decide(aid: str, approved: bool, status: str | None = None) -> dict | None:
     final = status or ("approved" if approved else "denied")
     if row["status"] == "pending":
         db.execute("UPDATE approvals SET status = ?, decided_at = ? WHERE id = ?", (final, db.now(), aid))
+        db.audit("approval.decide", f"{row['tool']} -> {final}")
     event = None
     with _lock:
         event = _waiters.get(aid)
@@ -81,7 +102,8 @@ def decide(aid: str, approved: bool, status: str | None = None) -> dict | None:
     return get(aid)
 
 
-def request(tool_name: str, args: dict, conversation_id: str | None, emit, interactive: bool = True) -> tuple[bool, str]:
+def request(tool_name: str, args: dict, conversation_id: str | None, emit,
+            interactive: bool = True) -> tuple[bool, str]:
     """Block until the tool is allowed. Returns (allowed, error_message)."""
     if not interactive or not conversation_id:
         return False, (f"ERROR: {tool_name} needs a human to approve it and nobody is watching this run. "
@@ -93,11 +115,13 @@ def request(tool_name: str, args: dict, conversation_id: str | None, emit, inter
         "INSERT INTO approvals (id, conversation_id, tool, args, status, created_at) VALUES (?,?,?,?,?,?)",
         (aid, conversation_id, tool_name, json.dumps(args, default=str), "pending", db.now()),
     )
+    db.audit("approval.request", f"{tool_name} risk={tools.risk_of(tool_name)}")
     event = threading.Event()
     with _lock:
         _waiters[aid] = event
 
-    emit("approval", {"id": aid, "tool": tool_name, "args": args, "timeout": cfg.approval_timeout})
+    emit("approval", {"id": aid, "tool": tool_name, "args": args,
+                      "risk": tools.risk_of(tool_name), "timeout": cfg.approval_timeout})
     signalled = event.wait(cfg.approval_timeout)
     with _lock:
         _waiters.pop(aid, None)

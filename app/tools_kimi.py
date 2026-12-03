@@ -1,8 +1,10 @@
-"""Kimi Code CLI parity: paged reads, ripgrep-style search, glob paging,
-multimodal file reads, background shell tasks and typed sub-agents.
+"""Code-work tools: paged reads, ripgrep-style search, glob paging, precise
+edits, background shell tasks, multimodal reads and typed sub-agents.
 
-These re-register a few existing tool names with a richer contract, and add the
-ones the registry did not have.
+These are the canonical implementations. Earlier versions of this repo
+registered `read_file`, `grep`, `edit_file`, `find_files` and `run_shell` twice
+in different modules, so import order silently decided which one ran; the
+duplicates are gone and every name is registered exactly once.
 """
 
 import base64
@@ -10,15 +12,14 @@ import fnmatch
 import mimetypes
 import os
 import re
-import subprocess
 import threading
 import time
 import uuid
 from pathlib import Path
 
-from . import llm
+from . import llm, sandbox
 from .config import cfg
-from .tools import TOOLS, _safe_path, tool
+from .tools import _safe_path, tool
 
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", "dist", "build"}
 MAX_READ_CHARS = 100_000
@@ -33,7 +34,7 @@ MAX_READ_CHARS = 100_000
        "line_offset": {"type": "integer", "description": "0-based first line; negative counts from the end."},
        "n_lines": {"type": "integer", "description": "How many lines to return."},
        "max_chars": {"type": "integer", "description": "Character cap, default 100000."}},
-      ["path"])
+      ["path"], risk="low", category="files")
 def read_file(path: str, line_offset: int = 0, n_lines: int | None = None,
               max_chars: int = MAX_READ_CHARS, ctx=None) -> str:
     target = _safe_path(path)
@@ -58,14 +59,35 @@ def read_file(path: str, line_offset: int = 0, n_lines: int | None = None,
     return text
 
 
-# ------------------------------------------------------------------ edit_file
+# ---------------------------------------------------------------- file writes
+
+@tool("write_file", "Create or overwrite a text file in the workspace.",
+      {"path": {"type": "string"}, "content": {"type": "string"}},
+      ["path", "content"], risk="medium", category="files")
+def write_file(path: str, content: str, ctx=None) -> str:
+    target = _safe_path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content)
+    return f"Wrote {len(content)} chars to {path}"
+
+
+@tool("append_file", "Append text to a file, creating it if needed.",
+      {"path": {"type": "string"}, "content": {"type": "string"}}, ["path", "content"],
+      risk="medium", category="files")
+def append_file(path: str, content: str, ctx=None) -> str:
+    target = _safe_path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("a") as handle:
+        handle.write(content)
+    return f"appended {len(content)} chars to {path}"
+
 
 @tool("edit_file",
       "Replace exact text in a file. Fails when the text is missing or matches more than once, "
       "unless replace_all is true.",
       {"path": {"type": "string"}, "old": {"type": "string"}, "new": {"type": "string"},
        "replace_all": {"type": "boolean", "description": "Replace every occurrence."}},
-      ["path", "old", "new"])
+      ["path", "old", "new"], risk="medium", category="files")
 def edit_file(path: str, old: str, new: str, replace_all: bool = False, ctx=None) -> str:
     target = _safe_path(path)
     if not target.is_file():
@@ -84,6 +106,80 @@ def edit_file(path: str, old: str, new: str, replace_all: bool = False, ctx=None
     return f"edited {path} (replaced {hits if replace_all else 1} occurrence(s))"
 
 
+@tool("apply_patch",
+      "Apply a unified diff to one file or several. Hunks are matched by context, so line "
+      "numbers in the header are advisory. Returns per-file results.",
+      {"patch": {"type": "string", "description": "Unified diff text (---/+++/@@ format)."}},
+      ["patch"], risk="medium", category="files")
+def apply_patch(patch: str, ctx=None) -> str:
+    files = _parse_patch(patch)
+    if not files:
+        return "ERROR: no file hunks found in the patch"
+    out = []
+    for path, hunks in files.items():
+        target = _safe_path(path)
+        if not target.is_file():
+            out.append(f"{path}: ERROR no such file")
+            continue
+        lines = target.read_text().splitlines()
+        applied = 0
+        for hunk in hunks:
+            index = _find_hunk(lines, hunk["old"], hunk.get("start", 0))
+            if index is None:
+                out.append(f"{path}: hunk at line {hunk.get('start', 0)} did not match")
+                continue
+            lines[index:index + len(hunk["old"])] = hunk["new"]
+            applied += 1
+        if applied:
+            target.write_text("\n".join(lines) + "\n")
+        out.append(f"{path}: applied {applied}/{len(hunks)} hunk(s)")
+    return "\n".join(out)
+
+
+def _parse_patch(patch: str) -> dict[str, list[dict]]:
+    files: dict[str, list[dict]] = {}
+    current: str | None = None
+    hunk: dict | None = None
+    for raw in patch.splitlines():
+        if raw.startswith("--- "):
+            current = None
+            continue
+        if raw.startswith("+++ "):
+            name = raw[4:].strip().split("\t")[0]
+            current = name[2:] if name.startswith("b/") else name
+            files.setdefault(current, [])
+            hunk = None
+            continue
+        if raw.startswith("@@") and current:
+            match = re.search(r"\+(\d+)", raw)
+            hunk = {"start": int(match.group(1)) - 1 if match else 0, "old": [], "new": []}
+            files[current].append(hunk)
+            continue
+        if hunk is None or current is None:
+            continue
+        if raw.startswith("-"):
+            hunk["old"].append(raw[1:])
+        elif raw.startswith("+"):
+            hunk["new"].append(raw[1:])
+        elif raw.startswith(" "):
+            hunk["old"].append(raw[1:])
+            hunk["new"].append(raw[1:])
+    return {name: [h for h in hunks if h["old"] or h["new"]] for name, hunks in files.items()}
+
+
+def _find_hunk(lines: list[str], old: list[str], hint: int) -> int | None:
+    if not old:
+        return min(max(hint, 0), len(lines))
+    window = 40
+    for start in range(max(hint - window, 0), min(hint + window, len(lines)) + 1):
+        if lines[start:start + len(old)] == old:
+            return start
+    for start in range(len(lines) - len(old) + 1):
+        if lines[start:start + len(old)] == old:
+            return start
+    return None
+
+
 # ----------------------------------------------------------------------- grep
 
 @tool("grep",
@@ -96,7 +192,7 @@ def edit_file(path: str, old: str, new: str, replace_all: bool = False, ctx=None
        "output_mode": {"type": "string", "enum": ["files_with_matches", "content", "count_matches"]},
        "context": {"type": "integer", "description": "Lines of context around each match (content mode)."},
        "head_limit": {"type": "integer", "description": "Max result lines, default 60, 0 for no limit."}},
-      ["pattern"])
+      ["pattern"], risk="low", category="files")
 def grep(pattern: str, path: str = ".", glob: str | None = None, ignore_case: bool = False,
          output_mode: str = "files_with_matches", context: int = 0, head_limit: int = 60,
          ctx=None) -> str:
@@ -152,13 +248,36 @@ def grep(pattern: str, path: str = ".", glob: str | None = None, ignore_case: bo
 
 # ------------------------------------------------------------------ find_files
 
+@tool("list_files", "List files and folders in the workspace (recursive, capped).",
+      {"path": {"type": "string", "description": "Directory relative to the workspace."}},
+      risk="low", category="files")
+def list_files(path: str = ".", ctx=None) -> str:
+    root = _safe_path(path)
+    if not root.is_dir():
+        return f"ERROR: not a directory: {path}"
+    lines = []
+    for current, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        depth = len(os.path.relpath(current, root).split(os.sep)) - 1
+        if depth > 3:
+            dirs[:] = []
+            continue
+        lines.append(f"{'  ' * max(depth, 0)}{os.path.basename(current) or '.'}/")
+        for name in sorted(files)[:40]:
+            lines.append(f"{'  ' * (depth + 1)}{name}")
+        if len(lines) > 300:
+            lines.append("...[truncated]")
+            break
+    return "\n".join(lines) or "(empty)"
+
+
 @tool("find_files",
       "Find files by glob, newest first. Respects common ignore directories.",
       {"pattern": {"type": "string", "description": "Glob such as *.py or report*"},
        "path": {"type": "string", "description": "Directory to search, default the workspace."},
        "head_limit": {"type": "integer", "description": "Max results, default 100, 0 for no limit."},
        "offset": {"type": "integer", "description": "Skip this many results (paging)."}},
-      ["pattern"])
+      ["pattern"], risk="low", category="files")
 def find_files(pattern: str, path: str = ".", head_limit: int = 100, offset: int = 0, ctx=None) -> str:
     root = _safe_path(path)
     limit = 0 if head_limit == 0 else max(int(head_limit or 100), 1)
@@ -187,7 +306,7 @@ def find_files(pattern: str, path: str = ".", head_limit: int = 100, offset: int
       "Send an image from the workspace to the model and ask a question about it.",
       {"path": {"type": "string", "description": "Image file, e.g. shots/page.png"},
        "question": {"type": "string", "description": "What to ask about it."}},
-      ["path"])
+      ["path"], risk="low", category="media")
 def read_media(path: str, question: str = "Describe this image.", ctx=None) -> str:
     target = _safe_path(path)
     if not target.is_file():
@@ -209,10 +328,9 @@ _task_lock = threading.Lock()
 
 def _register_task(command: str, cwd: Path, description: str) -> str:
     task_id = uuid.uuid4().hex[:8]
-    proc = subprocess.Popen(command, shell=True, cwd=str(cwd), stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, text=True, bufsize=1)
+    proc, confined = sandbox.popen(command, str(cwd))
     task = {"id": task_id, "command": command, "description": description, "proc": proc,
-            "lines": [], "status": "running", "started": time.time()}
+            "lines": [], "status": "running", "started": time.time(), "confined": confined}
 
     def reader() -> None:
         assert proc.stdout is not None
@@ -228,16 +346,6 @@ def _register_task(command: str, cwd: Path, description: str) -> str:
     return task_id
 
 
-def _run(command: str, cwd: Path, timeout: int) -> str:
-    try:
-        proc = subprocess.run(command, shell=True, cwd=str(cwd), capture_output=True,
-                              text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return f"ERROR: command timed out after {timeout}s"
-    out = (proc.stdout or "") + (("\n[stderr]\n" + proc.stderr) if proc.stderr else "")
-    return f"exit={proc.returncode}\n{out.strip()[:10000] or '(no output)'}"
-
-
 def _bash(command: str, cwd: str | None = None, timeout: int | None = None,
           run_in_background: bool = False, description: str = "") -> str:
     if not cfg.shell_enabled:
@@ -249,7 +357,12 @@ def _bash(command: str, cwd: str | None = None, timeout: int | None = None,
         task_id = _register_task(command, Path(workdir), description or command[:80])
         return (f"started background task {task_id}. "
                 f"Poll it with shell_output(task_id='{task_id}').")
-    return _run(command, Path(workdir), timeout or cfg.shell_timeout)
+    proc, confined, error = sandbox.run(command, str(workdir), timeout or cfg.shell_timeout)
+    if proc is None:
+        return error
+    out = (proc.stdout or "") + (("\n[stderr]\n" + proc.stderr) if proc.stderr else "")
+    prefix = "" if confined else "[unconfined] "
+    return f"{prefix}exit={proc.returncode}\n{out.strip()[:10000] or '(no output)'}"
 
 
 @tool("bash",
@@ -260,7 +373,7 @@ def _bash(command: str, cwd: str | None = None, timeout: int | None = None,
        "timeout": {"type": "integer", "description": "Seconds, foreground only."},
        "run_in_background": {"type": "boolean"},
        "description": {"type": "string", "description": "What the background task does."}},
-      ["command"])
+      ["command"], risk="high", category="machine")
 def bash(command: str, cwd: str | None = None, timeout: int | None = None,
          run_in_background: bool = False, description: str = "", ctx=None) -> str:
     return _bash(command, cwd, timeout, run_in_background, description)
@@ -269,7 +382,7 @@ def bash(command: str, cwd: str | None = None, timeout: int | None = None,
 @tool("run_shell", "Run a shell command in the workspace and return stdout/stderr.",
       {"command": {"type": "string"}, "timeout": {"type": "integer"},
        "cwd": {"type": "string"}, "run_in_background": {"type": "boolean"}},
-      ["command"])
+      ["command"], risk="high", category="machine")
 def run_shell(command: str, timeout: int | None = None, cwd: str | None = None,
               run_in_background: bool = False, ctx=None) -> str:
     return _bash(command, cwd, timeout, run_in_background)
@@ -277,7 +390,7 @@ def run_shell(command: str, timeout: int | None = None, cwd: str | None = None,
 
 @tool("shell_output", "Read the output of a background task, and whether it finished.",
       {"task_id": {"type": "string"}, "tail": {"type": "integer", "description": "Last N lines, default 60."}},
-      ["task_id"])
+      ["task_id"], risk="low", category="machine")
 def shell_output(task_id: str, tail: int = 60, ctx=None) -> str:
     with _task_lock:
         task = _tasks.get(task_id)
@@ -288,7 +401,8 @@ def shell_output(task_id: str, tail: int = 60, ctx=None) -> str:
     return f"task {task_id}: {task['status']}\n{body}"
 
 
-@tool("shell_list", "List background shell tasks and their status.", {})
+@tool("shell_list", "List background shell tasks and their status.", {},
+      risk="low", category="machine")
 def shell_list(ctx=None) -> str:
     with _task_lock:
         tasks = list(_tasks.values())
@@ -297,7 +411,8 @@ def shell_list(ctx=None) -> str:
     return "\n".join(f"{t['id']}: {t['status']} - {t['description'][:70]}" for t in tasks[-20:])
 
 
-@tool("shell_kill", "Stop a background task.", {"task_id": {"type": "string"}}, ["task_id"])
+@tool("shell_kill", "Stop a background task.", {"task_id": {"type": "string"}}, ["task_id"],
+      risk="medium", category="machine")
 def shell_kill(task_id: str, ctx=None) -> str:
     with _task_lock:
         task = _tasks.get(task_id)
@@ -317,19 +432,19 @@ SUBAGENTS = {
         "prompt": "You are an exploration sub-agent. Read, search and fetch, then report findings "
                   "with exact file paths and line references. You cannot change anything.",
         "tools": {"read_file", "grep", "find_files", "list_files", "web_search", "fetch_url",
-                  "entity_list", "describe_entity", "current_time", "read_plan"},
+                  "entity_list", "describe_entity", "current_time", "read_plan", "kb_search"},
     },
     "coder": {
         "prompt": "You are an implementation sub-agent. Make the change, run it, verify the result, "
                   "and report what you changed and how you checked it.",
-        "tools": {"read_file", "write_file", "edit_file", "append_file", "list_files", "find_files",
-                  "grep", "run_shell", "bash", "python", "current_time"},
+        "tools": {"read_file", "write_file", "edit_file", "append_file", "apply_patch", "list_files",
+                  "find_files", "grep", "run_shell", "bash", "python", "current_time"},
     },
     "plan": {
         "prompt": "You are a planning sub-agent. Investigate enough to be concrete, then return a "
                   "numbered plan with the files and commands each step touches. Change nothing.",
         "tools": {"read_file", "grep", "find_files", "list_files", "web_search", "fetch_url",
-                  "current_time", "read_plan"},
+                  "current_time", "read_plan", "kb_search"},
     },
 }
 
@@ -339,7 +454,7 @@ SUBAGENTS = {
       "or 'plan' (returns a plan). It runs with its own context and returns only its answer.",
       {"subagent_type": {"type": "string", "enum": ["explore", "coder", "plan"]},
        "description": {"type": "string", "description": "Self-contained brief: goal, inputs, what to return."}},
-      ["subagent_type", "description"])
+      ["subagent_type", "description"], risk="medium", category="delegation")
 def task(subagent_type: str, description: str, ctx=None) -> str:
     from .agent import run_task
 

@@ -141,7 +141,7 @@ def _resolve(page, target: str) -> str:
 
 
 @tool("browser_navigate", "Open a URL in the agent's browser and return the page text plus clickable elements.",
-      {"url": {"type": "string"}}, ["url"])
+      {"url": {"type": "string"}}, ["url"], risk="medium", category="browser")
 def browser_navigate(url: str, ctx=None) -> str:
     if not url.startswith(("http://", "https://", "file://")):
         return "ERROR: url must start with http://, https:// or file://"
@@ -160,7 +160,8 @@ def browser_navigate(url: str, ctx=None) -> str:
         return f"ERROR: could not open {url}: {exc}"
 
 
-@tool("browser_view", "Re-read the current page: text and interactive elements with their refs.", {})
+@tool("browser_view", "Re-read the current page: text and interactive elements with their refs.", {},
+      risk="low", category="browser")
 def browser_view(ctx=None) -> str:
     try:
         return _w().call(lambda w: _describe(w.page()))
@@ -172,7 +173,7 @@ def browser_view(ctx=None) -> str:
 
 @tool("browser_click", "Click an element by ref number, CSS selector or visible text.",
       {"target": {"type": "string", "description": "Ref number from browser_view, a CSS selector, or the visible text."}},
-      ["target"])
+      ["target"], risk="medium", category="browser")
 def browser_click(target: str, ctx=None) -> str:
     def action(worker):
         page = worker.page()
@@ -191,7 +192,7 @@ def browser_click(target: str, ctx=None) -> str:
 @tool("browser_type", "Type into a field. Set submit to press Enter afterwards.",
       {"target": {"type": "string"}, "text": {"type": "string"},
        "submit": {"type": "boolean", "description": "Press Enter after typing."}},
-      ["target", "text"])
+      ["target", "text"], risk="medium", category="browser")
 def browser_type(target: str, text: str, submit: bool = False, ctx=None) -> str:
     def action(worker):
         page = worker.page()
@@ -211,7 +212,7 @@ def browser_type(target: str, text: str, submit: bool = False, ctx=None) -> str:
 
 
 @tool("browser_press_key", "Press a key on the focused element, e.g. Enter, Tab, Escape, ArrowDown.",
-      {"key": {"type": "string"}}, ["key"])
+      {"key": {"type": "string"}}, ["key"], risk="medium", category="browser")
 def browser_press_key(key: str, ctx=None) -> str:
     def action(worker):
         page = worker.page()
@@ -228,7 +229,8 @@ def browser_press_key(key: str, ctx=None) -> str:
 
 
 @tool("browser_scroll", "Scroll the page up or down by one screen.",
-      {"direction": {"type": "string", "enum": ["up", "down"]}})
+      {"direction": {"type": "string", "enum": ["up", "down"]}},
+      risk="medium", category="browser")
 def browser_scroll(direction: str = "down", ctx=None) -> str:
     delta = 900 if direction != "up" else -900
 
@@ -247,7 +249,8 @@ def browser_scroll(direction: str = "down", ctx=None) -> str:
 
 
 @tool("browser_console_exec", "Run JavaScript in the page and return the result.",
-      {"code": {"type": "string", "description": "An expression or function body."}}, ["code"])
+      {"code": {"type": "string", "description": "An expression or function body."}}, ["code"],
+      risk="high", category="browser")
 def browser_console_exec(code: str, ctx=None) -> str:
     def action(worker):
         page = worker.page()
@@ -264,7 +267,8 @@ def browser_console_exec(code: str, ctx=None) -> str:
 
 
 @tool("browser_screenshot", "Save a PNG screenshot of the page into the workspace.",
-      {"path": {"type": "string", "description": "Where to save it, e.g. shots/home.png"}})
+      {"path": {"type": "string", "description": "Where to save it, e.g. shots/home.png"}},
+      risk="low", category="browser")
 def browser_screenshot(path: str = "screenshot.png", ctx=None) -> str:
     from .tools import _safe_path  # local import: avoids a cycle at module load
 
@@ -283,7 +287,7 @@ def browser_screenshot(path: str = "screenshot.png", ctx=None) -> str:
         return f"ERROR: {exc}"
 
 
-@tool("browser_close", "Close the browser and free its memory.", {})
+@tool("browser_close", "Close the browser and free its memory.", {}, risk="low", category="browser")
 def browser_close(ctx=None) -> str:
     global _worker
     with _guard:

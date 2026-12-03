@@ -2,27 +2,39 @@
 
 Every tool returns a string (that is what the model reads back). Tools never
 raise: failures come back as "ERROR: ..." so the model can recover.
+
+Each tool declares a risk level. The agent loop gates high-risk tools on a
+human in `ask` mode and blocks mutating tools entirely in `plan` mode, so a new
+shell-equivalent tool is covered the moment it is registered instead of relying
+on somebody remembering to add its name to a list.
 """
 
 import html
 import json
 import os
 import re
-import subprocess
 import urllib.parse
 
 import requests
 
 from . import db, entities
-from .config import cfg
+from .config import RISK_LEVELS, cfg
 
 TOOLS: dict[str, dict] = {}
+MUTATING = {"medium", "high"}
 
 
-def tool(name: str, description: str, params: dict, required: list[str] | None = None):
+def tool(name: str, description: str, params: dict, required: list[str] | None = None,
+         risk: str = "low", category: str = "general"):
+    """Register a tool. `risk` is low, medium or high."""
+    if risk not in RISK_LEVELS:
+        raise ValueError(f"unknown risk level: {risk}")
+
     def register(fn):
         TOOLS[name] = {
             "fn": fn,
+            "risk": risk,
+            "category": category,
             "schema": {
                 "type": "function",
                 "function": {
@@ -39,6 +51,26 @@ def tool(name: str, description: str, params: dict, required: list[str] | None =
         return fn
 
     return register
+
+
+def risk_of(name: str) -> str:
+    return TOOLS.get(name, {}).get("risk", "high")
+
+
+def is_mutating(name: str) -> bool:
+    return risk_of(name) in MUTATING
+
+
+def read_only_names() -> set[str]:
+    return {name for name, entry in TOOLS.items() if entry["risk"] == "low"}
+
+
+def catalogue() -> list[dict]:
+    return [
+        {"name": name, "risk": entry["risk"], "category": entry["category"],
+         "description": entry["schema"]["function"]["description"].split(".")[0]}
+        for name, entry in sorted(TOOLS.items())
+    ]
 
 
 def schemas(permitted: set[str] | None = None) -> list[dict]:
@@ -78,104 +110,12 @@ def _strip_html(raw: str) -> str:
     return re.sub(r"[ \t\r\f\v]+", " ", re.sub(r"\n{3,}", "\n\n", raw)).strip()
 
 
-# ---------------------------------------------------------------- file tools
-
-@tool("read_file", "Read a UTF-8 text file from the workspace.",
-      {"path": {"type": "string", "description": "Path relative to the workspace."}},
-      ["path"])
-def read_file(path: str, ctx=None) -> str:
-    target = _safe_path(path)
-    if not target.is_file():
-        return f"ERROR: no such file: {path}"
-    text = target.read_text(errors="replace")
-    return text[:20000] + ("\n...[truncated]" if len(text) > 20000 else "")
-
-
-@tool("write_file", "Create or overwrite a text file in the workspace.",
-      {"path": {"type": "string"}, "content": {"type": "string"}},
-      ["path", "content"])
-def write_file(path: str, content: str, ctx=None) -> str:
-    target = _safe_path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content)
-    return f"Wrote {len(content)} chars to {path}"
-
-
-@tool("list_files", "List files and folders in the workspace (recursive, capped).",
-      {"path": {"type": "string", "description": "Directory relative to the workspace."}})
-def list_files(path: str = ".", ctx=None) -> str:
-    root = _safe_path(path)
-    if not root.is_dir():
-        return f"ERROR: not a directory: {path}"
-    lines = []
-    for current, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if d not in {".git", "__pycache__", "node_modules", ".venv"}]
-        depth = len(os.path.relpath(current, root).split(os.sep)) - 1
-        if depth > 3:
-            dirs[:] = []
-            continue
-        lines.append(f"{'  ' * max(depth, 0)}{os.path.basename(current) or '.'}/")
-        for name in sorted(files)[:40]:
-            lines.append(f"{'  ' * (depth + 1)}{name}")
-        if len(lines) > 300:
-            lines.append("...[truncated]")
-            break
-    return "\n".join(lines) or "(empty)"
-
-
-@tool("grep", "Search file contents with a regular expression.",
-      {"pattern": {"type": "string"},
-       "path": {"type": "string", "description": "File or directory, default the workspace."},
-       "include": {"type": "string", "description": "Only files matching this suffix, e.g. .py"}})
-def grep(pattern: str, path: str = ".", include: str | None = None, ctx=None) -> str:
-    root = _safe_path(path)
-    try:
-        regex = re.compile(pattern)
-    except re.error as exc:
-        return f"ERROR: invalid regex: {exc}"
-    hits: list[str] = []
-    files = [root] if root.is_file() else [p for p in root.rglob("*") if p.is_file()]
-    for file in files:
-        if include and not str(file).endswith(include):
-            continue
-        if any(part in {".git", "__pycache__", "node_modules", ".venv"} for part in file.parts):
-            continue
-        try:
-            for number, line in enumerate(file.read_text(errors="ignore").splitlines(), 1):
-                if regex.search(line):
-                    rel = os.path.relpath(file, cfg.workspace)
-                    hits.append(f"{rel}:{number}: {line.strip()[:200]}")
-                    if len(hits) >= 60:
-                        return "\n".join(hits) + "\n...[truncated]"
-        except OSError:
-            continue
-    return "\n".join(hits) or "no matches"
-
-
-@tool("run_shell", "Run a shell command in the workspace and return stdout/stderr.",
-      {"command": {"type": "string"},
-       "timeout": {"type": "integer", "description": "Seconds, default from config."}},
-      ["command"])
-def run_shell(command: str, timeout: int | None = None, ctx=None) -> str:
-    if not cfg.shell_enabled:
-        return "ERROR: shell is disabled (SHELL_ENABLED=false)"
-    try:
-        proc = subprocess.run(
-            command, shell=True, cwd=str(cfg.workspace), capture_output=True, text=True,
-            timeout=timeout or cfg.shell_timeout,
-        )
-    except subprocess.TimeoutExpired:
-        return f"ERROR: command timed out after {timeout or cfg.shell_timeout}s"
-    out = (proc.stdout or "") + (("\n[stderr]\n" + proc.stderr) if proc.stderr else "")
-    return f"exit={proc.returncode}\n{out.strip()[:10000] or '(no output)'}"
-
-
 # ----------------------------------------------------------------- web tools
 
 @tool("web_search", "Search the web and return titles, URLs and snippets.",
       {"query": {"type": "string"},
        "max_results": {"type": "integer", "description": "Default 5, max 10."}},
-      ["query"])
+      ["query"], risk="low", category="web")
 def web_search(query: str, max_results: int = 5, ctx=None) -> str:
     limit = max(1, min(int(max_results or 5), 10))
     try:
@@ -230,7 +170,7 @@ def web_search(query: str, max_results: int = 5, ctx=None) -> str:
 
 @tool("fetch_url", "Fetch a web page and return its readable text.",
       {"url": {"type": "string"}, "max_chars": {"type": "integer"}},
-      ["url"])
+      ["url"], risk="low", category="web")
 def fetch_url(url: str, max_chars: int = 8000, ctx=None) -> str:
     if not url.startswith(("http://", "https://")):
         return "ERROR: url must start with http:// or https://"
@@ -244,19 +184,42 @@ def fetch_url(url: str, max_chars: int = 8000, ctx=None) -> str:
     return text[:cap] + ("\n...[truncated]" if len(text) > cap else "")
 
 
+@tool("http_request",
+      "Call an HTTP API with any method, headers and body. Returns status and body text.",
+      {"method": {"type": "string", "description": "GET, POST, PUT, PATCH, DELETE."},
+       "url": {"type": "string"},
+       "headers": {"type": "object", "description": "Request headers."},
+       "body": {"type": "string", "description": "Raw request body."},
+       "json": {"type": "object", "description": "JSON body, if the API wants JSON."}},
+      ["method", "url"], risk="medium", category="web")
+def http_request(method: str, url: str, headers: dict | None = None, body: str | None = None,
+                 json: dict | None = None, ctx=None) -> str:
+    if not url.startswith(("http://", "https://")):
+        return "ERROR: url must start with http:// or https://"
+    try:
+        resp = requests.request(
+            method.upper(), url, headers=headers or {}, data=body,
+            json=json, timeout=60,
+        )
+    except requests.RequestException as exc:
+        return f"ERROR: request failed: {exc}"
+    text = resp.text[:8000]
+    return f"status={resp.status_code}\n{text}"
+
+
 # -------------------------------------------------------------- memory tools
 
 @tool("save_memory", "Save a durable fact, preference, instruction or decision about the user.",
       {"content": {"type": "string"},
        "kind": {"type": "string", "enum": ["fact", "preference", "instruction", "decision"]}},
-      ["content"])
+      ["content"], risk="low", category="memory")
 def save_memory(content: str, kind: str = "fact", ctx=None) -> str:
     row = db.save_memory(content, kind)
     return f"Saved memory {row['id']}: {content[:160]}"
 
 
 @tool("search_memory", "Search saved memories by keyword.",
-      {"query": {"type": "string"}}, ["query"])
+      {"query": {"type": "string"}}, ["query"], risk="low", category="memory")
 def search_memory(query: str, ctx=None) -> str:
     needle = query.lower()
     rows = [m for m in db.list_memories(400) if needle in m["content"].lower()]
@@ -265,7 +228,14 @@ def search_memory(query: str, ctx=None) -> str:
     return "\n".join(f"[{m['kind']}] {m['content']}" for m in rows[:20])
 
 
-@tool("current_time", "Current UTC date and time.", {})
+@tool("forget_memory", "Delete one saved memory by id.",
+      {"id": {"type": "string"}}, ["id"], risk="medium", category="memory")
+def forget_memory(id: str, ctx=None) -> str:  # noqa: A002
+    db.delete_memory(id)
+    return f"forgot {id}"
+
+
+@tool("current_time", "Current UTC date and time.", {}, risk="low", category="machine")
 def current_time(ctx=None) -> str:
     import time
     return time.strftime("%Y-%m-%d %H:%M:%S UTC (%A)", time.gmtime())
@@ -276,7 +246,7 @@ def current_time(ctx=None) -> str:
 @tool("entity_create", "Create a record of a kind. Fields are validated when the kind has a schema.",
       {"kind": {"type": "string", "description": "Table name, e.g. Lead, Note or Task."},
        "data": {"type": "object", "description": "Field values."}},
-      ["kind", "data"])
+      ["kind", "data"], risk="medium", category="records")
 def entity_create(kind: str, data: dict, ctx=None) -> str:
     try:
         return json.dumps(entities.create(kind, data), indent=2, default=str)
@@ -285,20 +255,23 @@ def entity_create(kind: str, data: dict, ctx=None) -> str:
 
 
 @tool("entity_list", "List records of a kind, newest first.",
-      {"kind": {"type": "string"}, "limit": {"type": "integer"}}, ["kind"])
+      {"kind": {"type": "string"}, "limit": {"type": "integer"}}, ["kind"],
+      risk="low", category="records")
 def entity_list(kind: str, limit: int = 50, ctx=None) -> str:
     rows = db.entity_list(kind, int(limit or 50))
     return json.dumps(rows, indent=2, default=str) if rows else f"no records of kind {kind}"
 
 
-@tool("entity_get", "Fetch one record by id.", {"id": {"type": "string"}}, ["id"])
+@tool("entity_get", "Fetch one record by id.", {"id": {"type": "string"}}, ["id"],
+      risk="low", category="records")
 def entity_get(id: str, ctx=None) -> str:  # noqa: A002 - model-facing name
     row = db.entity_get(id)
     return json.dumps(row, indent=2, default=str) if row else f"ERROR: no record {id}"
 
 
 @tool("entity_update", "Merge fields into an existing record, validated against its schema.",
-      {"id": {"type": "string"}, "data": {"type": "object"}}, ["id", "data"])
+      {"id": {"type": "string"}, "data": {"type": "object"}}, ["id", "data"],
+      risk="medium", category="records")
 def entity_update(id: str, data: dict, ctx=None) -> str:  # noqa: A002
     try:
         row = entities.update(id, data)
@@ -307,14 +280,16 @@ def entity_update(id: str, data: dict, ctx=None) -> str:  # noqa: A002
     return json.dumps(row, indent=2, default=str) if row else f"ERROR: no record {id}"
 
 
-@tool("entity_delete", "Delete a record by id.", {"id": {"type": "string"}}, ["id"])
+@tool("entity_delete", "Delete a record by id.", {"id": {"type": "string"}}, ["id"],
+      risk="high", category="records")
 def entity_delete(id: str, ctx=None) -> str:  # noqa: A002
     db.entity_delete(id)
     return f"deleted {id}"
 
 
 @tool("describe_entity", "Show the schema for a record kind, or list every kind.",
-      {"kind": {"type": "string", "description": "Leave empty to list all kinds."}})
+      {"kind": {"type": "string", "description": "Leave empty to list every kind."}},
+      risk="low", category="records")
 def describe_entity(kind: str = "", ctx=None) -> str:
     if not kind:
         return "kinds with schemas: " + (", ".join(entities.kinds()) or "none") + " (other kinds are free-form)"
@@ -336,17 +311,21 @@ def _skill_index() -> list[tuple[str, str]]:
     return index
 
 
-@tool("list_skills", "List reusable skills available to load on demand.", {})
+@tool("list_skills", "List reusable skills available to load on demand.", {},
+      risk="low", category="skills")
 def list_skills(ctx=None) -> str:
     skills = _skill_index()
     return "\n".join(f"- {name}: {desc}" for name, desc in skills) or "no skills installed"
 
 
 @tool("use_skill", "Load the full instructions of a skill before following it.",
-      {"name": {"type": "string"}}, ["name"])
+      {"name": {"type": "string"}}, ["name"], risk="low", category="skills")
 def use_skill(name: str, ctx=None) -> str:
-    path = cfg.skills_dir / f"{name}.md"
-    if not path.is_file():
+    safe = re.sub(r"[^A-Za-z0-9_-]", "", os.path.basename(str(name or "")))
+    path = (cfg.skills_dir / f"{safe}.md").resolve()
+    if cfg.skills_dir.resolve() not in path.parents:
+        return f"ERROR: invalid skill name '{name}'"
+    if not safe or not path.is_file():
         return f"ERROR: no skill '{name}'. Available: {', '.join(n for n, _ in _skill_index())}"
     return path.read_text()[:12000]
 
@@ -358,15 +337,20 @@ def use_skill(name: str, ctx=None) -> str:
       {"name": {"type": "string"},
        "cron": {"type": "string", "description": "5-field cron, e.g. '0 8 * * *' for 08:00 daily."},
        "prompt": {"type": "string", "description": "What to do when it fires."}},
-      ["name", "cron", "prompt"])
+      ["name", "cron", "prompt"], risk="high", category="workflows")
 def create_workflow(name: str, cron: str, prompt: str, ctx=None) -> str:
-    from .scheduler import reload_jobs
+    from .scheduler import parse_cron, reload_jobs
+    try:
+        parse_cron(cron)
+    except ValueError as exc:
+        return f"ERROR: {exc}"
     row = db.create_workflow(name, cron, prompt)
     reload_jobs()
     return f"Created workflow '{name}' ({cron}). id={row['id']}"
 
 
-@tool("list_workflows", "List scheduled workflows and their last run.", {})
+@tool("list_workflows", "List scheduled workflows and their last run.", {},
+      risk="low", category="workflows")
 def list_workflows(ctx=None) -> str:
     rows = db.list_workflows()
     if not rows:
@@ -378,7 +362,7 @@ def list_workflows(ctx=None) -> str:
 
 
 @tool("delete_workflow", "Delete a scheduled workflow by name or id.", {"id_or_name": {"type": "string"}},
-      ["id_or_name"])
+      ["id_or_name"], risk="high", category="workflows")
 def delete_workflow(id_or_name: str, ctx=None) -> str:
     from .scheduler import reload_jobs
     for row in db.list_workflows():
@@ -395,7 +379,7 @@ def delete_workflow(id_or_name: str, ctx=None) -> str:
       "Hand a self-contained subtask to a fresh sub-agent and get its final answer back. "
       "Use for parallel or noisy research; the sub-agent has the same tools.",
       {"task": {"type": "string", "description": "Complete brief: goal, inputs, and what to return."}},
-      ["task"])
+      ["task"], risk="medium", category="delegation")
 def delegate(task: str, ctx=None) -> str:
     from .agent import run_task
     depth = (ctx or {}).get("depth", 0)
@@ -406,4 +390,4 @@ def delegate(task: str, ctx=None) -> str:
 
 # Modules that register extra tools on import. Keep at the bottom: they import
 # this module for the decorator, so TOOLS and tool() must already exist.
-from . import browser_tools, tools_extra, tools_kimi  # noqa: E402,F401
+from . import browser_tools, tools_extra, tools_kimi, tools_v2  # noqa: E402,F401

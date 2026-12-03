@@ -1,5 +1,8 @@
-"""Tools Manus has that the core registry did not: precise file edits, a
-persistent Python runner, a task plan, user messaging, publishing and images."""
+"""Agent-surface tools: a persistent Python runner, a task plan, user messaging,
+static publishing and image generation.
+
+File editing lives in tools_kimi.py so each tool name is registered exactly once.
+"""
 
 import json
 import shutil
@@ -11,55 +14,12 @@ from . import sessions
 from .config import cfg
 from .tools import _safe_path, tool
 
-
-# ------------------------------------------------------------------ file edits
-
-@tool("edit_file",
-      "Replace one exact string in a file. Fails if the string is missing or appears more than once, "
-      "which is what keeps edits precise.",
-      {"path": {"type": "string"}, "old": {"type": "string"}, "new": {"type": "string"}},
-      ["path", "old", "new"])
-def edit_file(path: str, old: str, new: str, ctx=None) -> str:
-    target = _safe_path(path)
-    if not target.is_file():
-        return f"ERROR: no such file: {path}"
-    text = target.read_text()
-    hits = text.count(old)
-    if hits == 0:
-        return f"ERROR: that text does not appear in {path}. Read the file and copy the exact string."
-    if hits > 1:
-        return f"ERROR: that text appears {hits} times in {path}. Include more surrounding context."
-    target.write_text(text.replace(old, new, 1))
-    return f"edited {path} (replaced 1 occurrence, {len(text)} -> {len(text) - len(old) + len(new)} chars)"
-
-
-@tool("append_file", "Append text to a file, creating it if needed.",
-      {"path": {"type": "string"}, "content": {"type": "string"}}, ["path", "content"])
-def append_file(path: str, content: str, ctx=None) -> str:
-    target = _safe_path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with target.open("a") as handle:
-        handle.write(content)
-    return f"appended {len(content)} chars to {path}"
-
-
-@tool("find_files", "Find files by name glob, e.g. '*.py' or 'report*'.",
-      {"pattern": {"type": "string"}, "path": {"type": "string", "description": "Directory to search, default the workspace."}},
-      ["pattern"])
-def find_files(pattern: str, path: str = ".", ctx=None) -> str:
-    root = _safe_path(path)
-    matches = [p for p in root.rglob(pattern) if p.is_file() and ".git" not in p.parts]
-    if not matches:
-        return f"no files matching {pattern}"
-    return "\n".join(str(p.relative_to(cfg.workspace)) for p in sorted(matches)[:80])
-
-
 # -------------------------------------------------------------------- python
 
 @tool("python",
       "Run Python in a persistent session: variables and imports survive between calls. "
       "Use print() to see values. The working directory is the workspace.",
-      {"code": {"type": "string"}}, ["code"])
+      {"code": {"type": "string"}}, ["code"], risk="high", category="machine")
 def python(code: str, ctx=None) -> str:
     try:
         return sessions.run(code)
@@ -76,16 +36,21 @@ def python(code: str, ctx=None) -> str:
 @tool("update_plan",
       "Record the task plan as a numbered checklist. Send the full list each time; "
       "mark finished steps with a leading '[x]'.",
-      {"steps": {"type": "array", "items": {"type": "string"}}}, ["steps"])
+      {"steps": {"type": "array", "items": {"type": "string"}}}, ["steps"],
+      risk="low", category="plan")
 def update_plan(steps: list, ctx=None) -> str:
     conversation_id = (ctx or {}).get("conversation_id")
     if not conversation_id:
         return "ERROR: a plan needs a conversation to live in"
     content = plan_store.set_plan(conversation_id, steps or [])
+    emit = (ctx or {}).get("emit")
+    if emit:
+        emit("plan", {"steps": steps or [], "content": content})
     return f"plan saved:\n{content}"
 
 
-@tool("read_plan", "Show the current task plan for this conversation.", {})
+@tool("read_plan", "Show the current task plan for this conversation.", {},
+      risk="low", category="plan")
 def read_plan(ctx=None) -> str:
     content = plan_store.get((ctx or {}).get("conversation_id"))
     return content or "no plan yet"
@@ -96,7 +61,7 @@ def read_plan(ctx=None) -> str:
 @tool("notify_user",
       "Send the user a short progress note without waiting for a reply. "
       "Use it when you change approach or finish a big step.",
-      {"message": {"type": "string"}}, ["message"])
+      {"message": {"type": "string"}}, ["message"], risk="low", category="messaging")
 def notify_user(message: str, ctx=None) -> str:
     emit = (ctx or {}).get("emit")
     if emit:
@@ -107,7 +72,7 @@ def notify_user(message: str, ctx=None) -> str:
 @tool("ask_user",
       "Ask the user a question and wait for their typed answer. Use only when you are genuinely "
       "blocked on a decision you cannot make yourself.",
-      {"question": {"type": "string"}}, ["question"])
+      {"question": {"type": "string"}}, ["question"], risk="low", category="messaging")
 def ask_user(question: str, ctx=None) -> str:
     from . import approvals
 
@@ -126,7 +91,7 @@ def ask_user(question: str, ctx=None) -> str:
       "Publish a directory from the workspace as a static site served at /p/<slug>/.",
       {"path": {"type": "string", "description": "Directory to publish."},
        "slug": {"type": "string", "description": "URL name, e.g. report."}},
-      ["path", "slug"])
+      ["path", "slug"], risk="medium", category="publish")
 def publish_site(path: str, slug: str, ctx=None) -> str:
     source = _safe_path(path)
     if not source.is_dir():
@@ -144,7 +109,7 @@ def publish_site(path: str, slug: str, ctx=None) -> str:
 
 @tool("generate_image", "Generate an image from a description and save it in the workspace.",
       {"prompt": {"type": "string"}, "path": {"type": "string", "description": "Where to save the PNG."}},
-      ["prompt"])
+      ["prompt"], risk="medium", category="media")
 def generate_image(prompt: str, path: str = "image.png", ctx=None) -> str:
     if cfg.mock or not cfg.api_key:
         return "ERROR: image generation needs a real provider key (OPENAI_API_KEY); this run is mocked."

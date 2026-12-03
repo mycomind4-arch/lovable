@@ -1,5 +1,7 @@
 """Extra routes: approvals and inbound hooks."""
 
+import hmac
+
 from fastapi import APIRouter, Header, HTTPException
 
 from . import approvals, hooks, models
@@ -58,6 +60,6 @@ def fire_hook(slug: str, payload: dict | None = None,
     hook = hooks.get(slug)
     if not hook:
         raise HTTPException(status_code=404, detail="no such hook")
-    if hook["secret"] and hook["secret"] != x_hook_secret:
+    if hook["secret"] and not hmac.compare_digest(hook["secret"], x_hook_secret or ""):
         raise HTTPException(status_code=401, detail="bad hook secret")
     return {"reply": hooks.run(hook, payload or {})}

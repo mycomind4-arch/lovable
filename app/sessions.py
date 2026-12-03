@@ -42,6 +42,7 @@ class PythonSession:
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, bufsize=1, cwd=str(cfg.workspace),
         )
+        self.lock = threading.Lock()
         self.lines: queue.Queue = queue.Queue()
         threading.Thread(target=self._read, daemon=True, name="python-session").start()
 
@@ -89,7 +90,11 @@ def run(code: str, timeout: int = 120) -> str:
     with _guard:
         if _session is None or not _session.alive():
             _session = PythonSession()
-    return _session.run(code, timeout)
+        session = _session
+    # One request in flight at a time: two concurrent turns share this process,
+    # so without the lock one turn can read the other turn's output.
+    with session.lock:
+        return session.run(code, timeout)
 
 
 def reset() -> None:

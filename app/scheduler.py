@@ -6,7 +6,6 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from . import db
-from .config import cfg
 
 scheduler = BackgroundScheduler(daemon=True)
 _started = False
@@ -28,7 +27,7 @@ def _fire(workflow: dict) -> None:
     run_id = db.start_run(workflow["id"], conversation["id"])
     db.mark_workflow_run(workflow["id"])
     try:
-        output = run_agent(conversation["id"], workflow["prompt"])
+        output = run_agent(conversation["id"], workflow["prompt"], interactive=False)
         db.finish_run(run_id, "success", output)
     except Exception as exc:  # noqa: BLE001 - a failed run must not kill the scheduler
         db.finish_run(run_id, "failed", f"{type(exc).__name__}: {exc}")
