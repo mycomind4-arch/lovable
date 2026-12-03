@@ -427,3 +427,21 @@ generated-code execution tool.
 - `capability_propose` records the problem, intended behavior and acceptance criteria.
 - `capability_stage` stores source and optional tests with SHA-256 hashes and syntax-checks Python.
 - `capability_list` and `capability_inspect` track and inspect proposals.
+
+
+## Self-Evolution Engine
+
+The Self-Evolution Engine creates an evidence-led improvement loop from observed
+failures, friction, opportunities and user feedback. It records observations,
+links them to bounded improvement proposals, defines measurable success and
+falsification tests, and stores actual test outcomes and lessons.
+
+It does not edit active code, change permissions, or deploy changes. Proposals
+remain proposals until the owner reviews and implements them. A proposal is
+marked successful only when a test outcome is explicitly recorded.
+
+- `evolution_record_observation` captures concrete evidence and impact.
+- `evolution_propose_improvement` links observations to a measurable change.
+- `evolution_record_outcome` records the result of a real test.
+- `evolution_dashboard` shows the backlog and learning history.
+- `evolution_update_status` defers or resumes work.
