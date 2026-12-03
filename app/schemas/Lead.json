@@ -1,0 +1,10 @@
+{
+  "description": "A sales lead.",
+  "fields": {
+    "name": { "type": "string", "required": true },
+    "email": { "type": "string" },
+    "stage": { "type": "string", "enum": ["new", "contacted", "qualified", "won", "lost"] },
+    "value": { "type": "number" },
+    "notes": { "type": "string" }
+  }
+}

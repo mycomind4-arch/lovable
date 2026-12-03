@@ -3,7 +3,7 @@
 import json
 import time
 
-from . import approvals, db, llm, tools
+from . import approvals, db, llm, models, tools
 from .config import cfg
 
 BASE_PROMPT = """You are {name}, a personal AI agent running on {owner}own machine.
@@ -115,12 +115,13 @@ def _execute(tool_calls: list, depth: int, conversation_id: str | None, emit, me
 
 
 def _loop(messages: list[dict], depth: int, conversation_id: str | None, emit,
-          interactive: bool = True) -> str:
+          interactive: bool = True, model: str | None = None) -> str:
     for _ in range(cfg.max_steps):
         text, tool_calls = llm.complete(
             messages,
             tools.schemas(),
             on_token=lambda piece: emit("token", {"text": piece}),
+            model=model,
         )
 
         if tool_calls:
@@ -150,7 +151,8 @@ def run_agent(conversation_id: str, user_text: str, emit=lambda kind, data: None
     db.maybe_set_title(conversation_id, user_text)
     db.add_message(conversation_id, "user", content=user_text)
     messages = [{"role": "system", "content": build_system_prompt()}] + history(conversation_id)
-    return _loop(messages, depth=0, conversation_id=conversation_id, emit=emit, interactive=interactive)
+    return _loop(messages, depth=0, conversation_id=conversation_id, emit=emit, interactive=interactive,
+                 model=models.get(conversation_id))
 
 
 def run_task(task: str, depth: int = 1) -> str:

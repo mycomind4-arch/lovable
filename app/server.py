@@ -9,12 +9,13 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import agent, db, routes_extra, telegram, tools
+from . import agent, db, mcp, models, routes_extra, telegram, tools
 from . import scheduler as sched
 from .config import ROOT, cfg
 
 app = FastAPI(title=f"{cfg.agent_name} (local)", docs_url="/api/docs")
 app.include_router(routes_extra.router)
+MCP_STATS: dict = {}
 db.init_db()
 
 STATIC = ROOT / "static"
@@ -26,8 +27,10 @@ def sse(event: str, data: dict) -> str:
 
 @app.on_event("startup")
 def _startup() -> None:
+    global MCP_STATS
     sched.start()
     telegram.start()
+    MCP_STATS = mcp.start()
 
 
 @app.get("/api/health")
@@ -45,12 +48,17 @@ def health() -> dict:
         "scheduler_running": sched.scheduler.running,
         "telegram": bool(cfg.telegram_token),
         "require_approval": sorted(cfg.require_approval),
+        "model_options": models.options(),
+        "mcp": MCP_STATS,
     }
 
 
 @app.get("/api/conversations")
 def conversations() -> list[dict]:
-    return db.list_conversations()
+    rows = db.list_conversations()
+    for row in rows:
+        row["model"] = models.get(row["id"])
+    return rows
 
 
 @app.post("/api/conversations")

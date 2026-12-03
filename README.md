@@ -11,6 +11,9 @@ workflows, all on your machine, in one Python package.
 - **Telegram channel**: message it from your phone over long polling, no public URL or tunnel
 - **Approval gates**: risky tools wait for your OK, and unattended runs refuse them
 - **Inbound hooks**: `POST /api/hooks/<slug>` lets another system wake the agent
+- **Typed records**: JSON schemas per kind, validated on write
+- **Model router**: choose the model per conversation
+- **MCP servers**: mount any Model Context Protocol server's tools
 - **Any provider**: OpenAI, OpenRouter, Groq, vLLM, LM Studio or Ollama, anything OpenAI-compatible
 - **Runs with no key at all** in mock mode, so you can test the whole loop offline
 
@@ -59,7 +62,7 @@ are the reliable small ones.
 | Machine | `run_shell` `current_time` |
 | Web | `web_search` `fetch_url` |
 | Memory | `save_memory` `search_memory` |
-| Records | `entity_create` `entity_list` `entity_get` `entity_update` `entity_delete` |
+| Records | `entity_create` `entity_list` `entity_get` `entity_update` `entity_delete` `describe_entity` |
 | Skills | `list_skills` `use_skill` |
 | Workflows | `create_workflow` `list_workflows` `delete_workflow` |
 | Delegation | `delegate` (a sub-agent with the same tools, capped by `MAX_DEPTH`) |
@@ -109,7 +112,11 @@ app/
   approvals.py  human-in-the-loop gate for risky tools
   telegram.py   Telegram channel (Bot API long polling)
   hooks.py      inbound webhooks that start a run
-  routes_extra.py  routes for approvals and hooks
+  routes_extra.py  routes for approvals, hooks and model choice
+  entities.py   typed schemas and validation
+  models.py     per-conversation model choice
+  mcp.py        MCP client, stdio and HTTP
+  schemas/*.json  record schemas
 static/index.html   the whole UI, one file, no build step
 tests/            smoke test + provider test
 workspace/        where the agent reads and writes (gitignored)
@@ -132,6 +139,8 @@ Everything lives in `.env` (see `.env.example`).
 | `MAX_STEPS` / `MAX_DEPTH` / `MAX_HISTORY` | 12 / 2 / 60 | Loop guard, sub-agent depth, messages replayed. |
 | `SHELL_ENABLED` | `true` | Set `false` to remove `run_shell` from the registry. |
 | `TAVILY_API_KEY` / `BRAVE_API_KEY` | empty | Better web search. |
+| `MODEL_OPTIONS` | `MODEL` | Models offered per conversation. |
+| `MCP_CONFIG` | `mcp.json` | MCP server config file. |
 | `HOST` / `PORT` | 127.0.0.1 / 8000 | Bind address. Keep it on localhost. |
 
 ## Adding a tool
@@ -155,13 +164,66 @@ prompt small while giving the agent procedures.
 ## Tests
 
 ```bash
+python tests/e2e.py           # 32 checks, one walk through every route and capability
 python tests/smoke.py         # 35 checks: loop, tools, history, memory, workflows, approvals, hooks, UI
 python tests/provider_test.py # real provider path, incl. streamed tool-call deltas
 python tests/telegram_test.py # Telegram channel against a fake Bot API
+python tests/mcp_test.py      # MCP client against a local stdio server
 ```
 
 Both run against throwaway databases and never touch your conversations. `provider_test.py` stands
 up a fake OpenAI-compatible server, so it needs no key.
+
+## Records with schemas
+
+`app/schemas/*.json` gives a kind fields, types and allowed values, and writes are validated:
+
+```json
+{
+  "description": "A sales lead.",
+  "fields": {
+    "name": { "type": "string", "required": true },
+    "stage": { "type": "string", "enum": ["new", "contacted", "qualified", "won", "lost"] },
+    "value": { "type": "number" }
+  }
+}
+```
+
+A kind with no schema file stays free-form, so ad-hoc records keep working. `describe_entity`
+tells the model what a kind expects, which is how it gets the fields right the first time.
+
+## Model router
+
+`MODEL_OPTIONS` lists the models this agent may use (comma separated, same endpoint). Each
+conversation remembers its own choice, set from the picker in the header or:
+
+```bash
+curl -X POST localhost:8000/api/conversations/<id>/model \
+  -H 'Content-Type: application/json' -d '{"model":"gpt-4o"}'
+```
+
+One conversation can run on a cheap model while another runs on a strong one.
+
+## MCP servers
+
+Any Model Context Protocol server becomes part of the registry:
+
+```bash
+cp mcp.example.json mcp.json
+```
+
+```json
+{
+  "servers": {
+    "filesystem": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "./workspace"] },
+    "remote": { "url": "https://example.com/mcp", "headers": { "Authorization": "Bearer TOKEN" } }
+  }
+}
+```
+
+Tools register as `mcp__<server>__<tool>` with the server's own input schema. A server that fails
+to start is reported under `mcp.errors` in `/api/health` instead of blocking startup, and
+`"disabled": true` skips one.
 
 ## Ways it wakes
 

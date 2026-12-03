@@ -68,6 +68,14 @@ class Config:
         }
         self.approval_timeout = int(os.getenv("APPROVAL_TIMEOUT", "300"))
 
+        # Models this agent can route to, chosen per conversation.
+        self.model_options = [
+            name.strip() for name in os.getenv("MODEL_OPTIONS", self.model).split(",") if name.strip()
+        ]
+
+        # MCP servers to expose as tools.
+        self.mcp_config = Path(os.getenv("MCP_CONFIG", str(ROOT / "mcp.json")))
+
         # Telegram channel (Bot API long polling; no public URL needed).
         self.telegram_token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
         self.telegram_api_base = os.getenv("TELEGRAM_API_BASE", "https://api.telegram.org").rstrip("/")

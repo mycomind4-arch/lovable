@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter, Header, HTTPException
 
-from . import approvals, hooks
+from . import approvals, hooks, models
 
 router = APIRouter()
 
@@ -18,6 +18,15 @@ def decide_approval(aid: str, payload: dict) -> dict:
     if not row:
         raise HTTPException(status_code=404, detail="no such approval")
     return row
+
+
+@router.post("/api/conversations/{cid}/model")
+def set_conversation_model(cid: str, payload: dict) -> dict:
+    try:
+        model = models.set_model(cid, (payload.get("model") or "").strip())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"conversation_id": cid, "model": model}
 
 
 @router.get("/api/hooks")

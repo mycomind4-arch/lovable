@@ -1,0 +1,8 @@
+{
+  "description": "A free-form note worth keeping.",
+  "fields": {
+    "text": { "type": "string", "required": true },
+    "tags": { "type": "array" },
+    "source": { "type": "string" }
+  }
+}

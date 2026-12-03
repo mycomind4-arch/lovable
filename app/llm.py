@@ -19,20 +19,20 @@ def _headers() -> dict:
     return headers
 
 
-def _body(messages: list[dict], tools: list[dict], stream: bool) -> dict:
-    body: dict = {"model": cfg.model, "messages": messages, "stream": stream}
+def _body(messages: list[dict], tools: list[dict], stream: bool, model: str | None = None) -> dict:
+    body: dict = {"model": model or cfg.model, "messages": messages, "stream": stream}
     if tools:
         body["tools"] = tools
         body["tool_choice"] = "auto"
     return body
 
 
-def _post(messages, tools, stream):
+def _post(messages, tools, stream, model=None):
     try:
         resp = requests.post(
             f"{cfg.base_url}/chat/completions",
             headers=_headers(),
-            json=_body(messages, tools, stream),
+            json=_body(messages, tools, stream, model),
             timeout=300,
             stream=stream,
         )
@@ -45,8 +45,8 @@ def _post(messages, tools, stream):
     return resp
 
 
-def _plain(messages, tools) -> tuple[str, list]:
-    resp = _post(messages, tools, stream=False)
+def _plain(messages, tools, model=None) -> tuple[str, list]:
+    resp = _post(messages, tools, stream=False, model=model)
     try:
         message = resp.json()["choices"][0]["message"]
     except (KeyError, IndexError, ValueError) as exc:
@@ -54,12 +54,12 @@ def _plain(messages, tools) -> tuple[str, list]:
     return message.get("content") or "", message.get("tool_calls") or []
 
 
-def _streamed(messages, tools, on_token) -> tuple[str, list]:
+def _streamed(messages, tools, on_token, model=None) -> tuple[str, list]:
     """Accumulate content deltas and tool-call deltas from an SSE stream."""
     text_parts: list[str] = []
     slots: dict[int, dict] = {}
 
-    resp = _post(messages, tools, stream=True)
+    resp = _post(messages, tools, stream=True, model=model)
     for raw in resp.iter_lines(decode_unicode=True):
         if not raw or not raw.startswith("data:"):
             continue
@@ -94,13 +94,14 @@ def _streamed(messages, tools, on_token) -> tuple[str, list]:
     return "".join(text_parts), [slots[i] for i in sorted(slots)]
 
 
-def complete(messages: list[dict], tools: list[dict], on_token=None) -> tuple[str, list]:
-    """Return (assistant_text, tool_calls)."""
+def complete(messages: list[dict], tools: list[dict], on_token=None,
+             model: str | None = None) -> tuple[str, list]:
+    """Return (assistant_text, tool_calls) for the given model (default: cfg.model)."""
     if cfg.mock:
         return _mock(messages, on_token)
     if cfg.stream:
-        return _streamed(messages, tools, on_token)
-    return _plain(messages, tools)
+        return _streamed(messages, tools, on_token, model=model)
+    return _plain(messages, tools, model=model)
 
 
 # ------------------------------------------------------------------ mock model

@@ -1,0 +1,9 @@
+{
+  "description": "A task the user or the agent is tracking.",
+  "fields": {
+    "title": { "type": "string", "required": true },
+    "done": { "type": "boolean" },
+    "due": { "type": "string" },
+    "owner": { "type": "string" }
+  }
+}

@@ -13,7 +13,7 @@ import urllib.parse
 
 import requests
 
-from . import db
+from . import db, entities
 from .config import cfg
 
 TOOLS: dict[str, dict] = {}
@@ -271,12 +271,15 @@ def current_time(ctx=None) -> str:
 
 # ------------------------------------------------------------ entity storage
 
-@tool("entity_create", "Create a record of a given kind (like a row in a table).",
-      {"kind": {"type": "string", "description": "Table name, e.g. Lead or Note."},
+@tool("entity_create", "Create a record of a kind. Fields are validated when the kind has a schema.",
+      {"kind": {"type": "string", "description": "Table name, e.g. Lead, Note or Task."},
        "data": {"type": "object", "description": "Field values."}},
       ["kind", "data"])
 def entity_create(kind: str, data: dict, ctx=None) -> str:
-    return json.dumps(db.entity_create(kind, data), indent=2, default=str)
+    try:
+        return json.dumps(entities.create(kind, data), indent=2, default=str)
+    except ValueError as exc:
+        return f"ERROR: {exc}"
 
 
 @tool("entity_list", "List records of a kind, newest first.",
@@ -292,10 +295,13 @@ def entity_get(id: str, ctx=None) -> str:  # noqa: A002 - model-facing name
     return json.dumps(row, indent=2, default=str) if row else f"ERROR: no record {id}"
 
 
-@tool("entity_update", "Merge fields into an existing record.",
+@tool("entity_update", "Merge fields into an existing record, validated against its schema.",
       {"id": {"type": "string"}, "data": {"type": "object"}}, ["id", "data"])
 def entity_update(id: str, data: dict, ctx=None) -> str:  # noqa: A002
-    row = db.entity_update(id, data)
+    try:
+        row = entities.update(id, data)
+    except ValueError as exc:
+        return f"ERROR: {exc}"
     return json.dumps(row, indent=2, default=str) if row else f"ERROR: no record {id}"
 
 
@@ -303,6 +309,14 @@ def entity_update(id: str, data: dict, ctx=None) -> str:  # noqa: A002
 def entity_delete(id: str, ctx=None) -> str:  # noqa: A002
     db.entity_delete(id)
     return f"deleted {id}"
+
+
+@tool("describe_entity", "Show the schema for a record kind, or list every kind.",
+      {"kind": {"type": "string", "description": "Leave empty to list all kinds."}})
+def describe_entity(kind: str = "", ctx=None) -> str:
+    if not kind:
+        return "kinds with schemas: " + (", ".join(entities.kinds()) or "none") + " (other kinds are free-form)"
+    return entities.describe(kind)
 
 
 # ------------------------------------------------------------- skill loading
