@@ -19,6 +19,7 @@ from . import (
     knowledge,
     mcp,
     models,
+    permissions,
     routes_extra,
     sandbox,
     security,
@@ -233,6 +234,43 @@ def remove_workflow(wid: str) -> dict:
     db.delete_workflow(wid)
     sched.reload_jobs()
     return {"deleted": wid}
+
+
+@app.get("/api/permissions")
+def permission_rules() -> dict:
+    return {"rules": permissions.list_rules(), "summary": permissions.summary(),
+            "presets": sorted(permissions.PRESETS)}
+
+
+@app.post("/api/permissions")
+def add_permission(payload: dict) -> dict:
+    try:
+        return permissions.add_rule(
+            payload.get("tool") or "", payload.get("action") or "", payload.get("match") or "",
+            payload.get("scope") or "global", int(payload.get("priority") or 0), payload.get("note") or "")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/permissions/{rid}")
+def remove_permission_rule(rid: str) -> dict:
+    if not permissions.remove_rule(rid):
+        raise HTTPException(status_code=404, detail="no such rule")
+    return {"deleted": rid}
+
+
+@app.post("/api/permissions/preset/{name}")
+def apply_permission_preset(name: str) -> dict:
+    try:
+        return {"added": permissions.apply_preset(name)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/permissions/check")
+def check_permission_route(payload: dict) -> dict:
+    return permissions.explain(payload.get("tool") or "", payload.get("args") or {},
+                               interactive=not payload.get("unattended"))
 
 
 @app.get("/api/runs")

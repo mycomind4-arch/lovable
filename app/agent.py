@@ -3,7 +3,7 @@
 import json
 import time
 
-from . import approvals, db, llm, models, slash, snapshots, tools
+from . import approvals, db, llm, models, permissions, slash, snapshots, tools
 from . import plan as plan_store
 from .config import cfg
 
@@ -138,12 +138,23 @@ def _execute(tool_calls: list, depth: int, conversation_id: str | None, emit, me
         except ValueError as exc:
             result = f"ERROR: could not parse arguments for {name}: {exc}"
 
+        # The persistent policy is consulted first. The safety floor and `deny`
+        # rules end the call here; `allow` skips the approval prompt (and is
+        # what lets unattended runs use a gated tool); `ask` forces a human
+        # even for a tool the risk level would have let through.
+        verdict = permissions.evaluate(name, args, interactive) if result is None else None
+        if verdict and verdict["action"] == "deny":
+            db.audit("permission.deny", f"{name}: {verdict['reason']}")
+            result = f"ERROR: permission denied for {name}: {verdict['reason']}."
+
         if result is None and approvals.blocked_by_plan(name):
             result = (f"ERROR: plan mode is on, so {name} is blocked. Investigate with read-only "
                       "tools, write the plan with update_plan, and tell the user to run /mode ask "
                       "or /mode auto when they want it executed.")
 
-        if result is None and approvals.needs_approval(name):
+        policy_allows = bool(verdict and verdict["action"] == "allow")
+        policy_asks = bool(verdict and verdict["action"] == "ask")
+        if result is None and not policy_allows and (policy_asks or approvals.needs_approval(name)):
             allowed, denial = approvals.request(name, args, conversation_id, emit, interactive)
             if not allowed:
                 result = denial

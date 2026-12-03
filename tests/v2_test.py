@@ -238,7 +238,13 @@ def main() -> int:
     preview = appbuilder.preview("demo-site", "demo-site", build_first=False)
     check("preview publishes", (cfg.public_dir / "demo-site" / "index.html").is_file(), preview[:120])
     check("unknown template refused", appbuilder.scaffold("x", "cobol").startswith("ERROR"))
-    check("git publish needs a token", appbuilder.git_publish("demo-site", "demo").startswith("ERROR"))
+    # Force "no token" explicitly. Without this the test used whatever GITHUB_TOKEN
+    # the developer had exported and created a real repository on their account.
+    saved_token, cfg.github_token = cfg.github_token, ""
+    try:
+        check("git publish needs a token", appbuilder.git_publish("demo-site", "demo").startswith("ERROR"))
+    finally:
+        cfg.github_token = saved_token
 
     # ------------------------------------------------------------ http api
     print("http surface")
