@@ -12,7 +12,7 @@ import tempfile
 import threading
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-PORT = int(os.getenv("BROWSER_TEST_PORT", "8197"))
+PORT = 0  # bind a free port, never collide
 failures: list[str] = []
 
 INDEX = """<!doctype html><html><head><title>Agent Test</title></head><body>
@@ -38,7 +38,9 @@ def main() -> int:
     (site / "second.html").write_text(SECOND)
 
     handler = lambda *a, **kw: http.server.SimpleHTTPRequestHandler(*a, directory=str(site), **kw)  # noqa: E731
+    socketserver.TCPServer.allow_reuse_address = True
     httpd = socketserver.TCPServer(("127.0.0.1", PORT), handler)
+    port = httpd.server_address[1]
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
 
     workdir = pathlib.Path(tempfile.mkdtemp(prefix="browser-work-"))
@@ -50,7 +52,7 @@ def main() -> int:
     from app import tools  # noqa: PLC0415 - env first
 
     try:
-        out = tools.run("browser_navigate", {"url": f"http://127.0.0.1:{PORT}/"}, {})
+        out = tools.run("browser_navigate", {"url": f"http://127.0.0.1:{port}/"}, {})
         if "ERROR" in out[:20] and "playwright" in out:
             print("skipped: chromium is not installed")
             return 0
@@ -66,7 +68,7 @@ def main() -> int:
         out = tools.run("browser_console_exec", {"code": "document.getElementById('name').value"}, {})
         check("javascript sees the value", "Ada" in out, out)
 
-        out = tools.run("browser_navigate", {"url": f"http://127.0.0.1:{PORT}/second.html"}, {})
+        out = tools.run("browser_navigate", {"url": f"http://127.0.0.1:{port}/second.html"}, {})
         check("navigation worked", "Second page" in out, out)
 
         out = tools.run("browser_scroll", {"direction": "down"}, {})
