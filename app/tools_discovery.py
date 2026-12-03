@@ -1,0 +1,147 @@
+"""Discovery Lab: durable missions, falsifiable hypotheses and experiment records.
+
+The lab gives the agent a persistent scientific workflow without allowing it to
+silently spend money, publish work, or alter its own permissions.
+"""
+import json
+from datetime import datetime, timezone
+
+from . import db, knowledge
+from .tools import tool
+
+MISSION_KIND = "discovery_mission"
+HYPOTHESIS_KIND = "discovery_hypothesis"
+EXPERIMENT_KIND = "discovery_experiment"
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _rows(kind: str, limit: int = 100) -> list[dict]:
+    return db.entity_list(kind, max(1, min(int(limit), 200)))
+
+
+def _find(kind: str, record_id: str) -> dict | None:
+    row = db.entity_get(record_id)
+    return row if row and row.get("kind") == kind else None
+
+
+@tool("discovery_create_mission",
+      "Create a persistent Discovery Lab mission. State a question, desired outcome and boundaries. "
+      "Use this to pursue an open-ended research or invention goal over multiple sessions.",
+      {"title": {"type": "string"}, "question": {"type": "string"},
+       "success_criteria": {"type": "string"},
+       "constraints": {"type": "string", "description": "Safety, budget, data and scope boundaries."}},
+      ["title", "question"], risk="medium", category="discovery")
+def discovery_create_mission(title: str, question: str, success_criteria: str = "",
+                             constraints: str = "Local experiments only; no spending, publishing or external side effects.",
+                             ctx=None) -> str:
+    title, question = title.strip(), question.strip()
+    if not title or not question:
+        return "ERROR: title and question are required"
+    row = db.entity_create(MISSION_KIND, {
+        "title": title[:160], "question": question[:4000],
+        "success_criteria": success_criteria[:2000], "constraints": constraints[:2000],
+        "status": "active", "created_at": _now(), "updated_at": _now(),
+    })
+    return json.dumps(row, indent=2)
+
+
+@tool("discovery_list_missions", "List Discovery Lab missions and their current status.",
+      {"status": {"type": "string", "description": "Optional: active, paused, completed, archived."},
+       "limit": {"type": "integer"}}, risk="low", category="discovery")
+def discovery_list_missions(status: str = "", limit: int = 50, ctx=None) -> str:
+    rows = _rows(MISSION_KIND, limit)
+    if status:
+        rows = [r for r in rows if r.get("status") == status]
+    return json.dumps(rows, indent=2) if rows else "No Discovery Lab missions."
+
+
+@tool("discovery_record_hypothesis",
+      "Record a testable hypothesis for a Discovery Lab mission. Include a way to falsify it; "
+      "separate evidence from speculation.",
+      {"mission_id": {"type": "string"}, "claim": {"type": "string"},
+       "rationale": {"type": "string"}, "confidence": {"type": "number"},
+       "falsification_test": {"type": "string"}},
+      ["mission_id", "claim", "falsification_test"], risk="medium", category="discovery")
+def discovery_record_hypothesis(mission_id: str, claim: str, falsification_test: str,
+                                rationale: str = "", confidence: float = 0.5, ctx=None) -> str:
+    if not _find(MISSION_KIND, mission_id):
+        return f"ERROR: no Discovery Lab mission {mission_id}"
+    confidence = max(0.0, min(float(confidence), 1.0))
+    row = db.entity_create(HYPOTHESIS_KIND, {
+        "mission_id": mission_id, "claim": claim[:4000], "rationale": rationale[:3000],
+        "confidence": confidence, "falsification_test": falsification_test[:3000],
+        "status": "untested", "created_at": _now(),
+    })
+    return json.dumps(row, indent=2)
+
+
+@tool("discovery_record_experiment",
+      "Record an experiment or analysis against a hypothesis. Store the method, observed result, "
+      "evidence/source and next step. Never describe an unrun experiment as completed.",
+      {"hypothesis_id": {"type": "string"}, "method": {"type": "string"},
+       "result": {"type": "string"}, "evidence": {"type": "string"},
+       "outcome": {"type": "string", "enum": ["supports", "contradicts", "inconclusive"]},
+       "next_step": {"type": "string"}},
+      ["hypothesis_id", "method", "result", "outcome"], risk="medium", category="discovery")
+def discovery_record_experiment(hypothesis_id: str, method: str, result: str,
+                                outcome: str, evidence: str = "", next_step: str = "", ctx=None) -> str:
+    hypothesis = _find(HYPOTHESIS_KIND, hypothesis_id)
+    if not hypothesis:
+        return f"ERROR: no hypothesis {hypothesis_id}"
+    if outcome not in ("supports", "contradicts", "inconclusive"):
+        return "ERROR: outcome must be supports, contradicts or inconclusive"
+    row = db.entity_create(EXPERIMENT_KIND, {
+        "mission_id": hypothesis["mission_id"], "hypothesis_id": hypothesis_id,
+        "method": method[:4000], "result": result[:5000], "evidence": evidence[:4000],
+        "outcome": outcome, "next_step": next_step[:2000], "created_at": _now(),
+    })
+    db.entity_update(hypothesis_id, {"status": "tested"})
+    return json.dumps(row, indent=2)
+
+
+@tool("discovery_board",
+      "Show a complete Discovery Lab board for a mission: hypotheses and experiment records.",
+      {"mission_id": {"type": "string"}}, ["mission_id"],
+      risk="low", category="discovery")
+def discovery_board(mission_id: str, ctx=None) -> str:
+    mission = _find(MISSION_KIND, mission_id)
+    if not mission:
+        return f"ERROR: no Discovery Lab mission {mission_id}"
+    hypotheses = [h for h in _rows(HYPOTHESIS_KIND, 200) if h.get("mission_id") == mission_id]
+    experiments = [e for e in _rows(EXPERIMENT_KIND, 200) if e.get("mission_id") == mission_id]
+    return json.dumps({"mission": mission, "hypotheses": hypotheses, "experiments": experiments}, indent=2)
+
+
+@tool("discovery_promote_finding",
+      "Promote a validated discovery into the local knowledge base with its evidence and limitations.",
+      {"title": {"type": "string"}, "finding": {"type": "string"},
+       "evidence": {"type": "string"}, "limitations": {"type": "string"},
+       "source": {"type": "string"}},
+      ["title", "finding", "evidence"], risk="medium", category="discovery")
+def discovery_promote_finding(title: str, finding: str, evidence: str,
+                              limitations: str = "", source: str = "Discovery Lab", ctx=None) -> str:
+    if not title.strip() or not finding.strip() or not evidence.strip():
+        return "ERROR: title, finding and evidence are required"
+    body = (f"Finding: {finding}\n\nEvidence: {evidence}\n\n"
+            f"Limitations / uncertainty: {limitations or 'Not specified.'}")
+    saved = knowledge.add(title.strip(), body, source)
+    if "error" in saved:
+        return f"ERROR: {saved['error']}"
+    return f"Promoted '{saved['title']}' to the knowledge base (id={saved['id']}, chunks={saved['chunks']})."
+
+
+@tool("discovery_update_mission",
+      "Pause, resume, complete or archive a Discovery Lab mission.",
+      {"mission_id": {"type": "string"},
+       "status": {"type": "string", "enum": ["active", "paused", "completed", "archived"]}},
+      ["mission_id", "status"], risk="medium", category="discovery")
+def discovery_update_mission(mission_id: str, status: str, ctx=None) -> str:
+    mission = _find(MISSION_KIND, mission_id)
+    if not mission:
+        return f"ERROR: no Discovery Lab mission {mission_id}"
+    if status not in ("active", "paused", "completed", "archived"):
+        return "ERROR: invalid mission status"
+    return json.dumps(db.entity_update(mission_id, {"status": status, "updated_at": _now()}), indent=2)
