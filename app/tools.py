@@ -420,4 +420,12 @@ def delegate(task: str, ctx=None) -> str:
 
 # Modules that register extra tools on import. Keep at the bottom: they import
 # this module for the decorator, so TOOLS and tool() must already exist.
-from . import browser_tools, tools_extra, tools_jobs, tools_kimi, tools_policy, tools_v2  # noqa: E402,F401
+from . import (  # noqa: E402,F401
+    browser_tools,
+    tools_extra,
+    tools_github,
+    tools_jobs,
+    tools_kimi,
+    tools_policy,
+    tools_v2,
+)
