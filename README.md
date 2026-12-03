@@ -1,32 +1,30 @@
 # Local Superagent
 
-A personal AI agent you run yourself. Same shape as Base44's Superagent: a chat surface over an
-agent loop with a real tool registry, persistent memory, records, sub-agents and scheduled
-workflows, all on your machine, in one Python package.
+A personal AI agent you run yourself. A chat surface over an agent loop with a
+real tool registry, persistent memory, checkpoints, records, knowledge base, app
+building, scheduled work and an admin panel, all on your machine, in one Python
+package.
 
-- **47 tools** the model can actually call: paged file reads, precise edits, ripgrep-style search, shell
-  with background tasks, a persistent Python runner, web, a real browser it drives, memory, records,
-  skills, workflows, plans, typed sub-agents, publishing, images
-- **Streaming** answers and a live tool trace in the browser
-- **Persistent** conversations, memory and records in SQLite
-- **Scheduled work**: cron workflows wake the same agent with no one watching
-- **Telegram channel**: message it from your phone over long polling, no public URL or tunnel
-- **Approval gates**: risky tools wait for your OK, and unattended runs refuse them
-- **Inbound hooks**: `POST /api/hooks/<slug>` lets another system wake the agent
-- **Typed records**: JSON schemas per kind, validated on write
-- **Model router**: choose the model per conversation
-- **MCP servers**: mount any Model Context Protocol server's tools
-- **Browser automation**: Chromium via Playwright, driven by ref numbers, with screenshots
-- **Persistent Python**: one session, variables survive between calls
-- **Plan and messages**: a todo checklist per conversation, plus `notify_user` and blocking `ask_user`
-- **Any provider**: OpenAI, OpenRouter, Groq, vLLM, LM Studio or Ollama, anything OpenAI-compatible
-- **Runs with no key at all** in mock mode, so you can test the whole loop offline
+- **70 tools** the model can actually call, each with a declared risk level
+- **Three operating modes**: `auto`, `ask` (gate risky tools on a human), `plan` (read-only)
+- **Checkpoints**: a workspace snapshot before every mutating turn, with `rewind`
+- **Knowledge base** with BM25 retrieval, no embedding service required
+- **Documents**: Word, PowerPoint, Excel, PDF and HTML from markdown
+- **App builder**: scaffold, dev server, build, preview, GitHub push, deploy
+- **Wide research**: parallel searches, pages read, one cited answer
+- **Any model**: OpenAI, Anthropic, Gemini, OpenRouter, Groq, vLLM, LM Studio, Ollama
+- **Admin**: API keys with roles, host allowlist, rate limits, audit log, spend, backup
+- **Streaming** answers with a live tool trace in the browser
+- **Runs with no key at all** in mock mode, so you can exercise the whole loop offline
+
+See [docs/CAPABILITIES.md](docs/CAPABILITIES.md) for the full inventory and an
+honest comparison against Kimi, Manus, Lovable and Bolt.
 
 ## Quickstart
 
 ```bash
 git clone https://github.com/mycomind4-arch/lovable.git && cd lovable
-cp .env.example .env          # add OPENAI_API_KEY
+cp .env.example .env          # add a key, or leave it blank for mock mode
 ./run.sh                      # creates .venv, installs deps, serves http://127.0.0.1:8000
 ```
 
@@ -35,20 +33,16 @@ Or by hand:
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
+python -m playwright install chromium     # once, for the browser tools
 cp .env.example .env
 python -m app
 ```
 
-Open <http://127.0.0.1:8000>.
+No API key yet? It still boots. The header pill reads **mock model** and a
+scripted model drives the loop so you can watch tools, streaming, checkpoints and
+persistence work before you spend anything.
 
-No API key yet? It still boots. The pill in the header reads **mock model** and a scripted model
-drives the loop so you can watch tools, streaming and persistence work before you spend anything.
-
-## Run it fully offline with Ollama
-
-```bash
-ollama pull llama3.1          # or qwen2.5, mistral, whatever tool-calling model you have
-```
+### Fully offline with Ollama
 
 ```ini
 OPENAI_BASE_URL=http://localhost:11434/v1
@@ -56,293 +50,242 @@ OPENAI_API_KEY=ollama
 MODEL=llama3.1
 ```
 
-Nothing leaves the machine. Tool-calling quality depends on the model: `qwen2.5` and `llama3.1`
-are the reliable small ones.
+## What changed in v2
 
-## Tools
+Every defect from the audit is fixed, with a regression test in
+`tests/v2_test.py` for each one.
 
-| Group | Tools |
+| Defect | Fix |
 | --- | --- |
-| Files | `read_file` (paged) `write_file` `edit_file` (`replace_all`) `append_file` `list_files` `find_files` (paged, newest first) `grep` (ripgrep-style modes) |
-| Machine | `run_shell` `bash` (cwd, background) `shell_output` `shell_list` `shell_kill` `python` `current_time` |
-| Web | `web_search` `fetch_url` `browser_navigate` `browser_view` `browser_click` `browser_type` `browser_press_key` `browser_scroll` `browser_console_exec` `browser_screenshot` `browser_close` |
-| Memory | `save_memory` `search_memory` |
-| Records | `entity_create` `entity_list` `entity_get` `entity_update` `entity_delete` `describe_entity` |
-| Skills | `list_skills` `use_skill` |
-| Workflows | `create_workflow` `list_workflows` `delete_workflow` |
-| Delegation | `delegate` (any sub-agent) `task` (typed: `explore`, `coder`, `plan`) |
-| Plan | `update_plan` `read_plan` |
-| Messaging | `notify_user` `ask_user` |
-| Publish | `publish_site` |
-| Media | `generate_image` `read_media` (vision) |
-
-Every tool returns a string and never raises: failures come back as `ERROR: ...` so the model can
-recover instead of the run dying. All file and shell work is confined to `workspace/`.
-
-`web_search` uses Tavily or Brave if you set a key, and falls back to DuckDuckGo's HTML endpoint.
-That fallback gets rate limited sometimes; a key makes it dependable.
+| Long conversations kept the **oldest** 60 messages, so any chat past that point looped until it gave up | The window now keeps the newest messages, ordered by insertion `rowid` rather than a one-second timestamp |
+| `bash` was missing from `REQUIRE_APPROVAL` in `.env.example`, so the quickstart left a shell ungated | Gating is by **risk class** as well as by name; `GATED_RISKS=high` covers shell, python, deletes, publishing and scheduling, including tools added later |
+| The `python` tool ran arbitrary code with no approval | `python` is high risk and gated in `ask` mode, blocked in `plan` mode |
+| Shell ran unconfined while the README claimed it was confined | `app/sandbox.py` runs commands under bubblewrap (read-only root, writable workspace) when installed, and reports `unconfined` honestly when it is not |
+| Scheduled workflows blocked for the full approval timeout instead of refusing | The scheduler passes `interactive=False`; unattended runs are refused immediately |
+| `use_skill` could read any `.md` file on the machine | The name is sanitised and the resolved path must stay inside the skills directory |
+| Five tools were registered twice, so import order decided which ran | One registration per name, enforced by a test |
+| Hook secrets were compared with `!=` | `hmac.compare_digest` |
+| Deleting a conversation orphaned its plans, model choice, approvals and snapshots | Cascade delete across every table that references a conversation |
+| The shared Python session could interleave two concurrent turns | A per-session lock |
+| No retry on provider 429/5xx, no token or cost accounting | Retries with backoff; usage and cost recorded per call and shown in the UI |
 
 ## How it works
 
 ```
-static/index.html ──POST /api/chat──▶ FastAPI (app/server.py)
-                                        │  thread per turn, SSE back to the browser
-                                        ▼
-                                   agent.py  system prompt + history + tool schemas
-                                        │
-                              ┌─────────┴─────────┐
-                              ▼                   ▼
-                        llm.py (OpenAI-      tools.py (21 tools,
-                        compatible,          registry decorator)
-                        streaming or not)
-                              │                   │
-                              └──── tool_calls ───┘
-                                        ▼
-                              db.py (SQLite) + workspace/ (files)
-                                        ▲
-                              scheduler.py (cron workflows)
+static/ (chat, files, terminal, preview, timeline, knowledge, admin)
+        │  POST /api/chat  (server-sent events)
+        ▼
+   server.py ── middleware: host allowlist, auth, rate limit, audit
+        │
+        ▼
+   agent.py ── system prompt + AGENTS.md + history + tool schemas
+        │            │
+        │            ├── slash.py      /init /compact /mode /rewind /cost
+        │            ├── approvals.py  risk-class gating, plan mode
+        │            └── snapshots.py  checkpoint before the first mutation
+        ▼
+   llm.py (openai | anthropic | gemini, retries, usage)
+        │
+        └── tool_calls ──▶ tools.py registry ──▶ tools_kimi.py, tools_extra.py,
+                                                 tools_v2.py, browser_tools.py, mcp.py
+        ▼
+   db.py (SQLite) + workspace/ (files) + data/snapshots/ (checkpoints)
 ```
 
-One turn: append the user message, rebuild provider messages from the database, call the model,
-execute any tool calls, append their results, loop. The loop stops when the model answers without
-tool calls or `MAX_STEPS` is hit. The database, not the in-memory list, is the source of truth for
-a persisted conversation, so a crash mid-turn cannot corrupt the history.
+One turn: append the user message, rebuild provider messages from the database,
+call the model, execute tool calls, append results, loop. The loop stops when the
+model answers without tool calls or `MAX_STEPS` is hit. The database, not an
+in-memory list, is the source of truth, so a crash mid-turn cannot corrupt the
+history.
 
 ```
 app/
-  config.py     env-driven settings, tiny .env loader
-  db.py         SQLite schema and queries
-  llm.py        provider client, streamed tool-call assembly, mock model
-  tools.py      the tool registry
-  agent.py      system prompt, history, the loop, sub-agents
-  scheduler.py  APScheduler cron jobs that run the agent
-  server.py     FastAPI routes and the SSE chat stream
-  skills/*.md   skills, loaded on demand with use_skill
-  approvals.py  human-in-the-loop gate for risky tools
-  telegram.py   Telegram channel (Bot API long polling)
-  hooks.py      inbound webhooks that start a run
-  routes_extra.py  routes for approvals, hooks and model choice
-  entities.py   typed schemas and validation
-  models.py     per-conversation model choice
-  mcp.py        MCP client, stdio and HTTP
-  schemas/*.json  record schemas
-static/index.html   the whole UI, one file, no build step
-tests/            smoke test + provider test
+  config.py       env-driven settings, risk classes, modes
+  db.py           SQLite: conversations, messages, memory, entities, snapshots,
+                  knowledge, usage, audit, keys, settings
+  llm.py          three provider protocols, retries, usage, mock model
+  pricing.py      per-model cost table
+  tools.py        the registry: risk levels, categories, dispatch
+  tools_kimi.py   code work: paged reads, grep, patches, background shell
+  tools_extra.py  python session, plan, messaging, publish, images
+  tools_v2.py     checkpoints, knowledge, documents, research, app builder, system
+  browser_tools.py Playwright, one dedicated thread
+  agent.py        prompt, history window, loop, gating, checkpoints
+  approvals.py    human-in-the-loop, risk based
+  snapshots.py    workspace checkpoints and rewind
+  knowledge.py    chunking and BM25 retrieval
+  documents.py    docx, pptx, xlsx, pdf, html
+  research.py     parallel search and synthesis
+  appbuilder.py   scaffold, dev, build, preview, git, deploy
+  sandbox.py      bubblewrap confinement
+  security.py     keys, roles, host check, rate limit
+  admin.py        overview, audit, usage, keys, settings, backup, metrics
+  slash.py        slash commands
+  scheduler.py    cron workflows
+  telegram.py     Telegram channel (long polling)
+  hooks.py        inbound webhooks
+  mcp.py          MCP client, stdio and HTTP
+  static/         the whole UI: three files, no build step
+tests/            9 suites, ~240 checks
 workspace/        where the agent reads and writes (gitignored)
-data/agent.db     conversations, memory, records (gitignored)
+data/agent.db     conversations, memory, records, spend (gitignored)
 ```
 
-## Configuration
+## Tools
 
-Everything lives in `.env` (see `.env.example`).
+Full list in [docs/CAPABILITIES.md](docs/CAPABILITIES.md). Every tool returns a
+string and never raises: failures come back as `ERROR: ...` so the model can
+recover instead of the run dying.
 
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `OPENAI_API_KEY` | empty | Provider key. Empty switches on mock mode. |
-| `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Any OpenAI-compatible base URL. |
-| `MODEL` | `gpt-4o-mini` | Model name passed to the provider. |
-| `STREAM` | `true` | Set `false` for providers without streamed tool calls. |
-| `MOCK_LLM` | `false` | Force the scripted model. |
-| `AGENT_NAME` / `OWNER_NAME` | Superagent / empty | Used in the prompt and the UI. |
-| `PERSONA` | empty | Extra standing instructions for every turn. |
-| `MAX_STEPS` / `MAX_DEPTH` / `MAX_HISTORY` | 12 / 2 / 60 | Loop guard, sub-agent depth, messages replayed. |
-| `SHELL_ENABLED` | `true` | Set `false` to remove `run_shell` from the registry. |
-| `TAVILY_API_KEY` / `BRAVE_API_KEY` | empty | Better web search. |
-| `MODEL_OPTIONS` | `MODEL` | Models offered per conversation. |
-| `MCP_CONFIG` | `mcp.json` | MCP server config file. |
-| `PUBLIC_DIR` | `public` | Where `publish_site` puts sites. |
-| `IMAGE_MODEL` | `gpt-image-1` | Model used by `generate_image`. |
-| `HOST` / `PORT` | 127.0.0.1 / 8000 | Bind address. Keep it on localhost. |
-
-## Adding a tool
+Adding a tool is one decorator:
 
 ```python
 @tool("send_email", "Send an email to one recipient.",
-      {"to": {"type": "string"}, "body": {"type": "string"}}, ["to", "body"])
+      {"to": {"type": "string"}, "body": {"type": "string"}}, ["to", "body"],
+      risk="high", category="messaging")
 def send_email(to: str, body: str, ctx=None) -> str:
     ...
     return "sent"
 ```
 
-Drop it in `app/tools.py`. The schema, the dispatch and the UI trace all follow from the decorator.
+The schema, the dispatch, the UI trace and the approval gate all follow from it.
+Because gating is by risk class, a new high-risk tool is gated the moment it
+exists.
 
-## Adding a skill
+## Modes and permissions
 
-Create `app/skills/my-skill.md` with a title line and instructions. It appears in the prompt index
-and the model loads the full text with `use_skill` only when it needs it. That keeps the system
-prompt small while giving the agent procedures.
+| Mode | Behaviour |
+| --- | --- |
+| `auto` | Everything runs. Use it when you are watching. |
+| `ask` (default) | High-risk tools wait for your approval in the chat. |
+| `plan` | Every mutating tool is blocked; the agent researches and writes a plan. |
+
+Switch with `/mode`, the header pill, or `POST /api/admin/settings`. Unattended
+runs (scheduled workflows, webhooks, sub-agents) never wait: a gated tool is
+refused immediately with a message telling the model a human is needed.
+
+`GATED_RISKS=high` is the safety net. `REQUIRE_APPROVAL` adds specific names,
+`APPROVAL_ALLOW` pre-approves specific names.
+
+## Checkpoints
+
+Before the first mutating tool in each turn, the workspace is zipped into
+`data/snapshots/`. Then:
+
+- `/rewind` or the Timeline panel restores the last checkpoint
+- `snapshot(label=...)` and `rewind(id=...)` are also tools the agent can call
+- `snapshot_diff(id)` shows what appeared and disappeared since then
+- `SNAPSHOT_KEEP` caps how many are retained
+
+This is what makes an autonomous agent safe to leave running: any turn can be
+undone.
+
+## Knowledge base
+
+```bash
+# from the UI, or:
+curl -X POST localhost:8000/api/kb -H 'Content-Type: application/json' \
+  -d '{"title":"Runbook","text":"Rollback is one command..."}'
+curl 'localhost:8000/api/kb/search?q=rollback'
+```
+
+Documents are chunked with overlap and ranked by BM25, so retrieval works
+offline with no embedding service. The agent uses `kb_search` before asking you
+to repeat yourself.
+
+## Documents
+
+`create_document` writes real files: `.docx`, `.pptx`, `.xlsx`, `.pdf`, `.html`,
+`.md`. Markdown `## ` headings become slides or sections. The optional libraries
+are imported lazily, so a missing one produces an install hint, not a crash.
+
+## App builder
+
+```text
+scaffold_app(name="demo", template="vite-react", title="Demo")
+dev_server(project="demo")          # npm install, then a real dev server
+build_app(project="demo")           # production build, errors surfaced
+preview_app(project="demo")         # served at /p/demo/
+git_publish(project="demo", repo="demo")   # needs GITHUB_TOKEN
+deploy_app(project="demo", target="netlify")  # needs NETLIFY_TOKEN
+```
+
+Templates: `vite-react`, `next`, `fastapi`, `static`. Node has to be installed
+for the JavaScript ones; the tool says so instead of pretending.
+
+## Admin and security
+
+- **API keys** with `viewer`, `admin`, `owner` roles: `POST /api/admin/keys`
+  returns the key exactly once. Keys are stored as SHA-256 hashes.
+- **Auth turns on** when `API_TOKEN` is set or `AUTH_REQUIRED=true`. Minting a key
+  does not lock your browser out mid-session.
+- **Host allowlist** blocks DNS-rebinding attempts against a local server.
+- **Rate limiting** per actor, default 120 writes a minute.
+- **Audit log** of every mutation, approval, file write, terminal command and key
+  change, readable at `/api/admin/audit`.
+- **Spend**: prompt and completion tokens plus cost per model, per conversation.
+- **Backup**: `POST /api/admin/backup` zips the database, snapshots and workspace.
+
+Admin routes: `/api/admin/overview`, `/audit`, `/usage`, `/keys`, `/settings`,
+`/backup`, `/vacuum`, `/metrics`.
+
+## Slash commands
+
+```
+/help /tools /cost /plan /files /status
+/snapshot [label]  /rewind [id]
+/mode auto|ask|plan   /model <name>
+/init        write AGENTS.md from the workspace inventory
+/compact     summarise older messages, keep the transcript intact
+```
+
+## Telegram, hooks and MCP
+
+- **Telegram**: set `TELEGRAM_BOT_TOKEN`, message the bot. Long polling, no
+  tunnel, each chat gets its own conversation, `/approve <id>` works from the
+  phone.
+- **Inbound hooks**: `POST /api/hooks/<slug>` with `X-Hook-Secret` starts a run
+  and returns the reply. Point GitHub, Stripe or your CI at it.
+- **MCP**: copy `mcp.example.json` to `mcp.json`. stdio and HTTP servers both
+  work; tools appear as `mcp__<server>__<tool>`.
 
 ## Tests
 
 ```bash
-python tests/e2e.py           # 32 checks, one walk through every route and capability
-python tests/smoke.py         # 35 checks: loop, tools, history, memory, workflows, approvals, hooks, UI
-python tests/tools_test.py    # 20 checks: edits, python session, plan, messaging, publish, images
-python tests/browser_test.py  # real Chromium against a local page: click, type, JS, screenshot
-python tests/kimi_test.py     # 22 checks: paged reads, ripgrep modes, background bash, sub-agent allowlist, vision
-python tests/provider_test.py # real provider path, incl. streamed tool-call deltas
+python tests/v2_test.py       # 103 checks: the fixes plus the capability layer
+python tests/smoke.py         # 35 checks: loop, tools, history, approvals, hooks, UI
+python tests/e2e.py           # 32 checks: every public route
+python tests/tools_test.py    # 20 checks: edits, python session, plan, publish
+python tests/kimi_test.py     # 22 checks: paging, ripgrep, background bash, vision
+python tests/provider_test.py # streamed tool-call deltas against a fake provider
+python tests/mcp_test.py      # MCP round trip against a fake server
 python tests/telegram_test.py # Telegram channel against a fake Bot API
-python tests/mcp_test.py      # MCP client against a local stdio server
+python tests/browser_test.py  # real Chromium: click, type, JS, screenshot
 ```
 
-Both run against throwaway databases and never touch your conversations. `provider_test.py` stands
-up a fake OpenAI-compatible server, so it needs no key.
+All nine pass, in mock mode, with no credentials.
 
-## Records with schemas
+The GitHub Actions workflow lives in `ci/github-actions.yml`. Copy it to
+`.github/workflows/ci.yml` once, or push with a token that has the `workflow`
+scope: a token without that scope cannot create workflow files.
 
-`app/schemas/*.json` gives a kind fields, types and allowed values, and writes are validated:
-
-```json
-{
-  "description": "A sales lead.",
-  "fields": {
-    "name": { "type": "string", "required": true },
-    "stage": { "type": "string", "enum": ["new", "contacted", "qualified", "won", "lost"] },
-    "value": { "type": "number" }
-  }
-}
-```
-
-A kind with no schema file stays free-form, so ad-hoc records keep working. `describe_entity`
-tells the model what a kind expects, which is how it gets the fields right the first time.
-
-## Model router
-
-`MODEL_OPTIONS` lists the models this agent may use (comma separated, same endpoint). Each
-conversation remembers its own choice, set from the picker in the header or:
+## Deployment
 
 ```bash
-curl -X POST localhost:8000/api/conversations/<id>/model \
-  -H 'Content-Type: application/json' -d '{"model":"gpt-4o"}'
+docker compose up --build
 ```
 
-One conversation can run on a cheap model while another runs on a strong one.
+The image installs bubblewrap and Chromium. The compose file binds to
+127.0.0.1:8000. If you expose it, set `API_TOKEN` first: without it, anyone who
+can reach the port can use the agent's shell.
 
-## MCP servers
+## Limits, stated plainly
 
-Any Model Context Protocol server becomes part of the registry:
-
-```bash
-cp mcp.example.json mcp.json
-```
-
-```json
-{
-  "servers": {
-    "filesystem": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "./workspace"] },
-    "remote": { "url": "https://example.com/mcp", "headers": { "Authorization": "Bearer TOKEN" } }
-  }
-}
-```
-
-Tools register as `mcp__<server>__<tool>` with the server's own input schema. A server that fails
-to start is reported under `mcp.errors` in `/api/health` instead of blocking startup, and
-`"disabled": true` skips one.
-
-## Browser
-
-The agent drives a real Chromium through Playwright, in its own thread so a tool call never
-blocks the chat:
-
-```text
-browser_navigate("https://news.ycombinator.com")
-browser_view()                      # text plus numbered interactive elements
-browser_click("3")                  # by ref, CSS selector, or visible text
-browser_type("#search", "python", submit=True)
-browser_console_exec("document.title")
-browser_screenshot("shots/hn.png")
-```
-
-`browser_view` tags every visible link, button and field with a ref number, which is what keeps
-the model from guessing selectors. Chromium downloads once:
-`python -m playwright install chromium`. Without it the tools return a clear error and everything
-else keeps working.
-
-## Python and plans
-
-`python` runs code in a persistent session, so imports and variables survive between calls. Use
-`print()` to see values; tracebacks come back as tool output.
-
-`update_plan` stores a numbered checklist per conversation and it is injected into the system
-prompt on every turn, the way Manus keeps `todo.md`. `notify_user` sends a short progress note
-without blocking. `ask_user` asks a question and blocks until the answer arrives, which is
-different from an approval: it returns text to the model, not a yes or no.
-
-## Long jobs and images
-
-`bash` takes `cwd`, `timeout` and `run_in_background`. A background call returns a task id
-immediately and the agent polls `shell_output` while it keeps working, then `shell_kill` if it
-needs stopping. `shell_list` shows what is still running.
-
-`task` is the typed version of delegation. `explore` gets read-only tools and reports with file
-references, `coder` gets the edit and execution tools, `plan` investigates and returns a numbered
-plan. A sub-agent is refused any tool outside its allowlist, at the tool-call boundary, so the
-restriction holds even if the model tries.
-
-`read_media` sends an image from the workspace to the model as multimodal input, so the agent can
-look at a screenshot it just took with `browser_screenshot` and answer questions about it.
-
-## Publishing
-
-`publish_site("dist", "report")` copies a workspace directory into `public/report/` and serves it
-at `http://127.0.0.1:8000/p/report/`, so the agent can hand you a link to the thing it built.
-
-## Ways it wakes
-
-| Trigger | How | Human needed |
-| --- | --- | --- |
-| Chat | web UI over SSE | yes |
-| Telegram | Bot API long polling | yes, from the chat |
-| Cron | APScheduler, `create_workflow` | no |
-| Inbound hook | `POST /api/hooks/<slug>` | no |
-| Sub-agent | `delegate` inside a turn | no |
-
-## Telegram
-
-1. Message @BotFather, send `/newbot`, copy the token.
-2. Put it in `.env` as `TELEGRAM_BOT_TOKEN` and restart.
-3. Message the bot. Each chat gets its own conversation; `/start` explains what it can do.
-
-Long polling means no public URL, no tunnel and no webhook registration. Each message is handled
-on a worker thread, so the poller keeps receiving while the agent works and you can approve a tool
-from the same chat with `/approve <id>` or `/deny <id>`.
-
-## Approvals
-
-`REQUIRE_APPROVAL` lists the tools that need a human's permission (default `run_shell`, `bash`
-and `entity_delete`). The agent blocks, the UI renders an Approve/Deny card, and the decision is
-recorded in the `approvals` table. When nobody is watching, meaning a scheduled run, a webhook or a
-sub-agent, the tool is refused immediately with a message telling the model it needs a human. An
-unattended run can never quietly do something destructive. `APPROVAL_TIMEOUT` defaults to 300s.
-
-## Inbound hooks
-
-```bash
-curl -X POST localhost:8000/api/hooks -H 'Content-Type: application/json' \
-  -d '{"slug":"deploy","prompt_template":"A deploy finished: {{body}}. Summarise the risk.","secret":"s3cret"}'
-
-curl -X POST localhost:8000/api/hooks/deploy -H 'X-Hook-Secret: s3cret' \
-  -H 'Content-Type: application/json' -d '{"status":"failed","service":"api"}'
-```
-
-`{{body}}` is replaced with the JSON payload, a new conversation is created and the agent's reply
-comes back in the response body. Point GitHub, Stripe, your CI or a cron on another machine at it.
-
-## Security
-
-- Binds to `127.0.0.1` by default. Do not expose it to the internet as-is: there is no auth layer.
-- `run_shell` is real shell access inside `workspace/`. Set `SHELL_ENABLED=false` if you do not want
-  the agent touching a shell. File paths are resolved and rejected if they escape the workspace.
-- The agent reads whatever you point it at. Treat web pages and file contents as untrusted data,
-  not instructions, and review any scheduled workflow before enabling it.
-- `.env` is gitignored. Never commit a provider key.
-
-## Pushing this to GitHub
-
-```bash
-git init -b main && git add -A && git commit -m "Local Superagent"
-git remote add origin git@github.com:<you>/lovable.git
-git push -u origin main
-```
-
-The repo already ignores `.env`, `data/` and the contents of `workspace/`.
+- One process, SQLite, in-process scheduler. Not built to scale horizontally.
+- One owner per install. Many keys, but not many tenants.
+- Shell confinement needs bubblewrap; without it the agent runs with your
+  permissions and tells you so.
+- The knowledge base is BM25, not embeddings. Good for finding passages, not for
+  fuzzy semantic recall.
+- Generated apps are files. There is no hosted database or auth layer for them.
+- No visual point-and-edit UI, no in-browser runtime, no prompt enhancer.
