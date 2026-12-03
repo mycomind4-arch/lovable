@@ -338,7 +338,12 @@ def _gemini_convert(messages: list[dict]) -> tuple[str, list[dict]]:
                     args = json.loads(fn.get("arguments") or "{}")
                 except ValueError:
                     args = {}
-                parts.append({"functionCall": {"name": fn.get("name") or "unknown", "args": args}})
+                part = {"functionCall": {"name": fn.get("name") or "unknown", "args": args}}
+                # Gemini 3 rejects a tool loop unless the thought signature the
+                # model emitted is echoed back with the call.
+                if call.get("thought_signature"):
+                    part["thoughtSignature"] = call["thought_signature"]
+                parts.append(part)
             contents.append({"role": "model", "parts": parts or [{"text": ""}]})
             continue
         content = message.get("content")
@@ -399,9 +404,13 @@ def _gemini(messages, tools, on_token, model=None):
                         on_token(piece)
                 elif "functionCall" in part:
                     call = part["functionCall"]
-                    calls.append({"id": f"call_{len(calls) + 1}", "type": "function",
-                                  "function": {"name": call.get("name"),
-                                               "arguments": json.dumps(call.get("args") or {})}})
+                    entry = {"id": f"call_{len(calls) + 1}", "type": "function",
+                             "function": {"name": call.get("name"),
+                                          "arguments": json.dumps(call.get("args") or {})}}
+                    signature = part.get("thoughtSignature")
+                    if signature:
+                        entry["thought_signature"] = signature
+                    calls.append(entry)
 
     if stream:
         for raw in resp.iter_lines(decode_unicode=True):

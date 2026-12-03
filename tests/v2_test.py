@@ -314,6 +314,24 @@ def main() -> int:
     text, calls, usage = llm.complete([{"role": "tool", "content": "done", "name": "x"}], [])
     check("mock completion returns text after a tool", "Mock model" in text, text[:60])
 
+    # Gemini 3 refuses a tool loop unless the thought signature is echoed back.
+    _, gemini_contents = llm._gemini_convert([
+        {"role": "user", "content": "write it"},
+        {"role": "assistant", "content": "", "tool_calls": [{
+            "id": "call_1", "type": "function",
+            "function": {"name": "write_file", "arguments": '{"path": "a.txt"}'},
+            "thought_signature": "sig-abc",
+        }]},
+        {"role": "tool", "content": "Wrote 1 char", "name": "write_file"},
+    ])
+    model_parts = gemini_contents[1]["parts"]
+    check("gemini keeps the thought signature",
+          model_parts[0].get("thoughtSignature") == "sig-abc", str(model_parts)[:160])
+    check("gemini sends the call itself",
+          model_parts[0]["functionCall"]["name"] == "write_file", str(model_parts)[:120])
+    check("gemini sends the tool result back",
+          gemini_contents[2]["parts"][0]["functionResponse"]["name"] == "write_file")
+
     print()
     if failures:
         print(f"{len(failures)} of {checks} checks failed: {', '.join(failures)}")
