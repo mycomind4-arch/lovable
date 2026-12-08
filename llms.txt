@@ -1,0 +1,25 @@
+# LLM guidance — lovable
+
+## Purpose and status
+Local Superagent: self-hosted Python agent loop with tool registry, risk-gated modes, checkpoints, persistent memory, knowledge base, document generation, app builder, research, and admin. Read README.md and docs/CAPABILITIES.md, AGENTS.md if present, and security docs. Supports mock/offline mode; mock responses are not live model execution. Gate high-risk tools and verify every mutating action.
+
+## First steps
+- Read `README.md`, relevant product/architecture/security docs, and third-party notices.
+- Inspect actual source, migrations, environment templates, package scripts, tests, and CI before modifying.
+- Separate local demo behavior, simulations, browser-only storage, optional services, and verified production integrations.
+
+## Development discipline
+1. Trace the workflow end to end and identify the authoritative data source.
+2. Make one focused change at a time and reuse existing components/packages.
+3. Preserve user consent, privacy boundaries, and data portability.
+4. Keep AI optional where the product promises deterministic/local processing; validate all AI outputs against source evidence.
+5. Run targeted tests, type checks, lint, and production build; report any unavailable checks.
+
+## Security and integrity
+- Never commit secrets or use service-role credentials in public frontend variables.
+- Treat uploaded files and model output as untrusted.
+- Do not claim legal, financial, accessibility, or compliance certification from automated checks alone.
+- Do not mark simulated checkout, demo auth, or local-only data as production integration.
+
+## Instruction precedence
+Follow project-specific `AGENTS.md`, architecture records, licenses, and source contracts. This file supplements rather than replaces them. If documentation conflicts with source, report the discrepancy and verify behavior.
